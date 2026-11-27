@@ -12,7 +12,7 @@ from typing import Dict, List, Optional, Any
 class AtlasThing:
     def __init__(self, thing_id: str, space_id: str = "", name: str = "", model: str = "",
                  vendor: str = "", owner: str = "", description: str = "", os: str = "",
-                 ip: str = "127.0.0.1", port: int = 6668):
+                 ip: str = "127.0.0.1", port: int = 6668, source: str = "discovered"):
         self.thing_id = thing_id
         self.space_id = space_id
         self.name = name or thing_id
@@ -27,7 +27,8 @@ class AtlasThing:
         self.communication_language = ""
         self.first_seen = time.time()
         self.last_seen = time.time()
-        self.skin_image = "rpi4.png"
+        self.skin_image = "rpi4.svg"
+        self.source = source
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -44,13 +45,14 @@ class AtlasThing:
             "network_name": self.network_name,
             "communication_language": self.communication_language,
             "last_seen": self.last_seen,
-            "skin_image": self.skin_image
+            "skin_image": self.skin_image,
+            "source": self.source
         }
 
 class AtlasEntity:
     def __init__(self, entity_id: str, thing_id: str, space_id: str = "", name: str = "",
                  category: str = "", entity_type: str = "", owner: str = "", vendor: str = "",
-                 description: str = ""):
+                 description: str = "", source: str = "discovered"):
         self.entity_id = entity_id
         self.thing_id = thing_id
         self.space_id = space_id
@@ -60,7 +62,8 @@ class AtlasEntity:
         self.owner = owner
         self.vendor = vendor
         self.description = description
-        self.skin_image = "sensor.png" if "sensor" in entity_type.lower() else "actuator.png"
+        self.skin_image = "sensor_light.svg" if "sensor" in entity_type.lower() else "actuator_alarm.svg"
+        self.source = source
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -73,14 +76,15 @@ class AtlasEntity:
             "owner": self.owner,
             "vendor": self.vendor,
             "description": self.description,
-            "skin_image": self.skin_image
+            "skin_image": self.skin_image,
+            "source": self.source
         }
 
 class AtlasService:
     def __init__(self, name: str, thing_id: str, entity_id: str = "", space_id: str = "",
                  vendor: str = "", api: str = "", service_type: str = "Report",
                  app_category: str = "Sensing", description: str = "", keywords: str = "",
-                 inputs: Optional[List[Dict[str, str]]] = None):
+                 inputs: Optional[List[Dict[str, str]]] = None, source: str = "discovered"):
         self.name = name
         self.thing_id = thing_id
         self.entity_id = entity_id
@@ -92,13 +96,14 @@ class AtlasService:
         self.description = description
         self.keywords = keywords
         self.inputs = inputs or []
-        self.skin_image = "service_sensor.png" if self.service_type.lower() == "report" or "sens" in self.app_category.lower() else "service_actuator.png"
+        self.skin_image = "sensor_light.svg" if self.service_type.lower() == "report" or "sens" in self.app_category.lower() else "actuator_fan.svg"
+        self.source = source
 
     def is_sensor(self) -> bool:
         return self.service_type.lower() == "report" or "sens" in self.app_category.lower()
 
     def is_actuator(self) -> bool:
-        return self.service_type.lower() == "action" or "actuat" in self.app_category.lower()
+        return self.service_type.lower() == "action" or "actuat" in self.app_category.lower() or not self.is_sensor()
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -115,14 +120,15 @@ class AtlasService:
             "inputs": self.inputs,
             "is_sensor": self.is_sensor(),
             "is_actuator": self.is_actuator(),
-            "skin_image": self.skin_image
+            "skin_image": self.skin_image,
+            "source": self.source
         }
 
 class AtlasRelationship:
     def __init__(self, name: str, thing_id: str, space_id: str = "", owner: str = "",
                  category: str = "Cooperative", relation_type: str = "Order-based",
                  description: str = "", fs_name: str = "", ss_name: str = "",
-                 condition_op: str = "", condition_val: str = ""):
+                 condition_op: str = "", condition_val: str = "", source: str = "discovered"):
         self.name = name
         self.thing_id = thing_id
         self.space_id = space_id
@@ -134,6 +140,7 @@ class AtlasRelationship:
         self.ss_name = ss_name  # Second Service name (B)
         self.condition_op = condition_op
         self.condition_val = condition_val
+        self.source = source
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -147,26 +154,45 @@ class AtlasRelationship:
             "fs_name": self.fs_name,
             "ss_name": self.ss_name,
             "condition_op": self.condition_op,
-            "condition_val": self.condition_val
+            "condition_val": self.condition_val,
+            "source": self.source
         }
 
 class SmartSpaceRegistry:
     """Thread-safe catalog of all discovered Atlas IoT things, services, and relationships."""
-    def __init__(self, space_id: str = "MySmartSpace"):
+    def __init__(self, space_id: str = "MySmartSpace", filter_space_id: bool = True):
         self.space_id = space_id
+        self.filter_space_id = filter_space_id
         self.things: Dict[str, AtlasThing] = {}
         self.entities: Dict[str, AtlasEntity] = {}
         self.services: Dict[str, AtlasService] = {}  # key: f"{thing_id}:{service_name}"
         self.relationships: Dict[str, AtlasRelationship] = {}  # key: f"{thing_id}:{name}"
         self.tweet_log: List[Dict[str, Any]] = []
+        self.last_tweet_time: float = 0.0
+        self.last_real_tweet_time: float = 0.0
         self._lock = threading.Lock()
 
     def process_tweet(self, tweet_data: Dict[str, Any]) -> Optional[str]:
         """Parses a tweet dictionary according to Atlas 3.0 specification."""
         tweet_type = tweet_data.get("Tweet Type", "")
+        source = tweet_data.get("_source", "discovered")
+        tweet_space = str(tweet_data.get("Space ID", "")).strip()
+        if (
+            self.filter_space_id
+            and self.space_id
+            and source == "discovered"
+            and tweet_space
+            and tweet_space != self.space_id
+        ):
+            return None
         with self._lock:
+            now = time.time()
+            self.last_tweet_time = now
+            if source == "discovered":
+                self.last_real_tweet_time = now
             self.tweet_log.append({
-                "timestamp": time.time(),
+                "timestamp": now,
+                "source": source,
                 "tweet": tweet_data
             })
             if len(self.tweet_log) > 200:
@@ -185,7 +211,8 @@ class SmartSpaceRegistry:
                         vendor=tweet_data.get("Vendor", ""),
                         owner=tweet_data.get("Owner", ""),
                         description=tweet_data.get("Description", ""),
-                        os=tweet_data.get("OS", "")
+                        os=tweet_data.get("OS", ""),
+                        source=source
                     )
                 else:
                     t = self.things[thing_id]
@@ -195,6 +222,8 @@ class SmartSpaceRegistry:
                     t.owner = tweet_data.get("Owner", t.owner)
                     t.description = tweet_data.get("Description", t.description)
                     t.os = tweet_data.get("OS", t.os)
+                    if source == "discovered" or t.source == "simulated":
+                        t.source = source
                     t.last_seen = time.time()
                 return f"Updated Thing: {thing_id}"
 
@@ -202,7 +231,7 @@ class SmartSpaceRegistry:
                 thing_id = tweet_data.get("Thing ID")
                 if thing_id:
                     if thing_id not in self.things:
-                        self.things[thing_id] = AtlasThing(thing_id=thing_id)
+                        self.things[thing_id] = AtlasThing(thing_id=thing_id, source=source)
                     t = self.things[thing_id]
                     t.ip = tweet_data.get("IP", t.ip)
                     try:
@@ -211,6 +240,8 @@ class SmartSpaceRegistry:
                         pass
                     t.network_name = tweet_data.get("Network Name", "")
                     t.communication_language = tweet_data.get("Communication Language", "")
+                    if source == "discovered":
+                        t.source = "discovered"
                     t.last_seen = time.time()
                     return f"Updated Language for Thing: {thing_id}"
 
@@ -229,7 +260,8 @@ class SmartSpaceRegistry:
                     entity_type=tweet_data.get("Type", "Sensor"),
                     owner=tweet_data.get("Owner", ""),
                     vendor=tweet_data.get("Vendor", ""),
-                    description=tweet_data.get("Description", "")
+                    description=tweet_data.get("Description", ""),
+                    source=source
                 )
                 return f"Discovered Entity: {entity_id} on {thing_id}"
 
@@ -249,7 +281,8 @@ class SmartSpaceRegistry:
                     service_type=tweet_data.get("Type", "Report"),
                     app_category=tweet_data.get("AppCategory", "Sensing"),
                     description=tweet_data.get("Description", ""),
-                    keywords=tweet_data.get("Keywords", "")
+                    keywords=tweet_data.get("Keywords", ""),
+                    source=source
                 )
                 return f"Discovered Service: {name} on {thing_id}"
 
@@ -266,8 +299,9 @@ class SmartSpaceRegistry:
                     for op in [">=", "<=", "==", "!=", ">", "<"]:
                         if f" {op} " in desc:
                             cond_op = op
-                            after = desc.split(f" {op} ")[1].strip().split()[0]
-                            cond_val = after.replace("%", "").replace("C", "").replace("°", "").strip()
+                            after_parts = desc.split(f" {op} ", 1)[1].strip().split()
+                            if after_parts:
+                                cond_val = after_parts[0].replace("%", "").replace("C", "").replace("°", "").strip()
                             break
                 self.relationships[key] = AtlasRelationship(
                     name=name,
@@ -280,33 +314,49 @@ class SmartSpaceRegistry:
                     fs_name=tweet_data.get("FS name", ""),
                     ss_name=tweet_data.get("SS name", ""),
                     condition_op=cond_op,
-                    condition_val=cond_val
+                    condition_val=cond_val,
+                    source=source
                 )
                 return f"Discovered Relationship: {name} on {thing_id}"
 
         return None
 
-    def update_target_hardware(self, target_ip: str, target_port: int, target_thing_id: str = ""):
-        """Points registered Things to the physical Raspberry Pi IP and port."""
+    def clear_simulated(self):
+        """Removes all simulated entries while preserving real discovered things/services."""
+        with self._lock:
+            self.things = {k: v for k, v in self.things.items() if v.source != "simulated"}
+            self.entities = {k: v for k, v in self.entities.items() if v.source != "simulated"}
+            self.services = {k: v for k, v in self.services.items() if v.source != "simulated"}
+            self.relationships = {k: v for k, v in self.relationships.items() if v.source != "simulated"}
+
+    def update_target_hardware(self, target_ip: str, target_port: int, target_thing_id: str = "", force_all: bool = False):
+        """Points registered Things to the physical Raspberry Pi IP and port without clobbering distinct multi-Pi IPs."""
         with self._lock:
             if target_thing_id and target_thing_id in self.things:
                 self.things[target_thing_id].ip = target_ip
                 self.things[target_thing_id].port = int(target_port)
-            elif "MySmartThing01" in self.things and target_ip != "127.0.0.1":
-                # Primary breadboard node is MySmartThing01
-                self.things["MySmartThing01"].ip = target_ip
-                self.things["MySmartThing01"].port = int(target_port)
-            else:
+                return
+            distinct_real_ips = {
+                t.ip for t in self.things.values()
+                if t.source == "discovered" and t.ip and t.ip != "127.0.0.1"
+            }
+            if force_all or len(distinct_real_ips) <= 1:
                 for t in self.things.values():
                     t.ip = target_ip
                     t.port = int(target_port)
+            else:
+                # Multi-Pi real space: only update simulated/loopback entries
+                for t in self.things.values():
+                    if t.source == "simulated" or t.ip == "127.0.0.1":
+                        t.ip = target_ip
+                        t.port = int(target_port)
 
     def get_space_snapshot(self) -> Dict[str, Any]:
         with self._lock:
-            # Sort services alphabetically by thing, then name
+            # Sort services alphabetically by thing, then name (case-insensitive)
             sorted_services = sorted(
                 [s.to_dict() for s in self.services.values()],
-                key=lambda x: (x["thing_id"], x["name"])
+                key=lambda x: (x["thing_id"].lower(), x["name"].lower())
             )
             return {
                 "space_id": self.space_id,
@@ -314,6 +364,8 @@ class SmartSpaceRegistry:
                 "entities": [e.to_dict() for e in self.entities.values()],
                 "services": sorted_services,
                 "relationships": [r.to_dict() for r in self.relationships.values()],
+                "last_tweet_time": self.last_tweet_time,
+                "last_real_tweet_time": self.last_real_tweet_time,
                 "counts": {
                     "things": len(self.things),
                     "entities": len(self.entities),

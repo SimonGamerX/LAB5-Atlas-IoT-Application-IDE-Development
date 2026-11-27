@@ -61,6 +61,7 @@ def _send_http_8080(host: str, port: int, service_name: str, clean_inputs: str, 
                 "Status": "SUCCESS" if data.get("status") == "SUCCESS" else "ERROR",
                 "latency_ms": latency_ms,
                 "active_port": 8080,
+                "simulated": bool(data.get("simulated", False)),
                 "raw": data
             }
     except Exception as e:
@@ -69,6 +70,7 @@ def _send_http_8080(host: str, port: int, service_name: str, clean_inputs: str, 
             "success": False,
             "error": f"HTTP {port} call to {host} failed: {e}",
             "latency_ms": latency_ms,
+            "simulated": False,
             "Return": None,
             "Value": None
         }
@@ -92,25 +94,49 @@ def _send_tcp_6668(host: str, port: int, thing_id: str, space_id: str, service_n
         sock.close()
         latency_ms = int((time.time() - t0) * 1000)
 
+        if not raw_resp:
+            return {
+                "success": False,
+                "error": f"Empty response from {host}:{port}",
+                "latency_ms": latency_ms,
+                "simulated": False,
+                "Return": None,
+                "Value": None
+            }
+
         try:
             resp_data = json.loads(raw_resp)
         except json.JSONDecodeError:
-            resp_data = {"raw": raw_resp}
+            return {
+                "success": False,
+                "error": f"Invalid JSON response from {host}:{port}: {raw_resp[:120]}",
+                "latency_ms": latency_ms,
+                "simulated": False,
+                "Return": None,
+                "Value": None
+            }
 
-        status_desc = resp_data.get("Status Description", "")
-        status = resp_data.get("Status", "Successful")
-        is_success = "unsuccessful" not in status.lower() and "incorrect" not in status_desc.lower()
+        status_desc = str(resp_data.get("Status Description", ""))
+        if "Status" in resp_data:
+            status_val = str(resp_data.get("Status", "")).strip().lower()
+            is_success = status_val in ("successful", "success", "ok") and "incorrect" not in status_desc.lower()
+        else:
+            has_result = any(k in resp_data for k in ("Service Result", "Return", "Value"))
+            is_success = has_result and "incorrect" not in status_desc.lower()
+        is_simulated = bool(resp_data.get("Simulated", False))
 
         raw_val = resp_data.get("Service Result", resp_data.get("Return", resp_data.get("Value")))
         clean_val = parse_service_result(raw_val)
 
         return {
             "success": is_success,
+            "error": None if is_success else (status_desc or f"Service returned status '{resp_data.get('Status', 'ERROR')}'"),
             "Return": clean_val,
             "Value": clean_val,
             "Status": "SUCCESS" if is_success else "ERROR",
             "latency_ms": latency_ms,
             "active_port": 6668,
+            "simulated": is_simulated,
             "raw": resp_data
         }
     except Exception as e:
@@ -119,6 +145,7 @@ def _send_tcp_6668(host: str, port: int, thing_id: str, space_id: str, service_n
             "success": False,
             "error": f"TCP {port} connection to {host} failed: {e}",
             "latency_ms": latency_ms,
+            "simulated": False,
             "Return": None,
             "Value": None
         }
@@ -171,7 +198,7 @@ class LogicalExpressionEvaluator:
         r'|&&|\|\|'
         r'|"[^"]*"|\'[^\']*\''
         r'|\{[a-zA-Z_][a-zA-Z0-9_]*\}'
-        r'|[a-zA-Z_][a-zA-Z0-9_]*(?:\(\s*\))?'
+        r'|[a-zA-Z_][a-zA-Z0-9_]*(?:\(\s*[a-zA-Z0-9_.,\'\"]*\s*\))?'
         r'|-?\d+(?:\.\d+)?'
         r')'
     )
@@ -278,10 +305,13 @@ class LogicalExpressionEvaluator:
 
 
 class AppExecutionContext:
-    def __init__(self, app_def: Dict[str, Any], registry, on_event: Optional[Callable[[Dict[str, Any]], None]] = None):
+    def __init__(self, app_def: Dict[str, Any], registry, on_event: Optional[Callable[[Dict[str, Any]], None]] = None,
+                 default_host: str = "127.0.0.1", default_port: int = 6668):
         self.app_def = app_def
         self.registry = registry
         self.on_event = on_event
+        self.default_host = default_host or "127.0.0.1"
+        self.default_port = int(default_port or 6668)
         self.name = app_def.get("name", "UnnamedApp")
         self.status = "Created"
         self.start_time: Optional[float] = None
@@ -292,6 +322,7 @@ class AppExecutionContext:
         self.variables: Dict[str, Any] = {}
         self.pending_prompt: Optional[Dict[str, Any]] = None
         self.last_output: Optional[Dict[str, Any]] = None
+        self.used_simulated: bool = False
         self._prompt_event = threading.Event()
         self._prompt_response: Optional[str] = None
         self.trace_log: List[Dict[str, Any]] = []
@@ -336,22 +367,34 @@ class AppExecutionContext:
         self.stop_requested.set()
         self.pending_prompt = None
         self._prompt_event.set()
+        if self.thread and self.thread.is_alive() and self.thread is not threading.current_thread():
+            self.thread.join(timeout=0.5)
         self.status = "Stopped"
         self.end_time = time.time()
-        self.log(f"App '{self.name}' manually stopped.", level="STOP")
+        self.log(f"App '{self.name}' manually stopped and resources cleaned up.", level="STOP")
 
-    def _resolve_service_target(self, service_name: str) -> tuple:
-        """Finds host, port, thing_id, space_id from the registry."""
+    def _resolve_service_target(self, service_name: str, thing_id: str = "") -> tuple:
+        """Finds host, port, thing_id, space_id from the registry, falling back to configured default target."""
         snapshot = self.registry.get_space_snapshot()
-        for s in snapshot["services"]:
-            if s["name"] == service_name:
-                thing_id = s["thing_id"]
-                space_id = s.get("space_id", "MySmartSpace")
-                for t in snapshot["things"]:
-                    if t["thing_id"] == thing_id:
-                        return t.get("ip", "127.0.0.1"), int(t.get("port", 6668)), thing_id, space_id
-                return "127.0.0.1", 6668, thing_id, space_id
-        return "127.0.0.1", 6668, "MySmartThing01", "MySmartSpace"
+        matched = None
+        if thing_id:
+            for s in snapshot["services"]:
+                if s["thing_id"] == thing_id and s["name"] == service_name:
+                    matched = s
+                    break
+        if not matched:
+            for s in snapshot["services"]:
+                if s["name"] == service_name:
+                    matched = s
+                    break
+        if matched:
+            tid = matched["thing_id"]
+            sid = matched.get("space_id", self.registry.space_id or "MySmartSpace")
+            for t in snapshot["things"]:
+                if t["thing_id"] == tid:
+                    return t.get("ip", self.default_host), int(t.get("port", self.default_port)), tid, sid
+            return self.default_host, self.default_port, tid, sid
+        return self.default_host, self.default_port, thing_id or "MySmartThing01", self.registry.space_id or "MySmartSpace"
 
     def _resolve_template(self, text: Any) -> str:
         """Substitutes {var_name} or {ServiceName} placeholders from variables/last_results."""
@@ -365,10 +408,12 @@ class AppExecutionContext:
             return m.group(0)
         return re.sub(r'\{([a-zA-Z_][a-zA-Z0-9_]*)\}', repl, raw)
 
-    def _invoke_service(self, service_name: str, inputs: str = "()") -> Dict[str, Any]:
+    def _invoke_service(self, service_name: str, inputs: str = "()", thing_id: str = "") -> Dict[str, Any]:
         resolved_inputs = self._resolve_template(inputs or "()")
-        host, port, thing_id, space_id = self._resolve_service_target(service_name)
-        res = send_atlas_service_call(host, port, thing_id, space_id, service_name, resolved_inputs)
+        host, port, tid, space_id = self._resolve_service_target(service_name, thing_id=thing_id)
+        res = send_atlas_service_call(host, port, tid, space_id, service_name, resolved_inputs)
+        if res.get("simulated"):
+            self.used_simulated = True
         ret_val = res.get("Return")
         self.last_results[service_name] = ret_val
         res["_host"] = host
@@ -387,6 +432,8 @@ class AppExecutionContext:
             if op in ("==", "="): return lf == rf
             if op in ("!=", "<>"): return lf != rf
         except (ValueError, TypeError):
+            if op in (">", "<", ">=", "<="):
+                raise ValueError(f"Non-numeric comparison '{left_val}' {op} '{right_val}'")
             ls, rs = str(left_val).strip(), str(right_val).strip()
             if op in ("==", "="): return ls == rs
             if op in ("!=", "<>"): return ls != rs
@@ -406,10 +453,11 @@ class AppExecutionContext:
             host, port, _, _ = self._resolve_service_target(service_name)
             self.log(f"Calling {service_name}{resolved_inputs} on {host}:{port}...")
             res = self._invoke_service(service_name, resolved_inputs)
+            sim_tag = " [SIMULATED]" if res.get("simulated") else ""
             if not res.get("success"):
                 self.log(f"[ERROR] Service '{service_name}' failed: {res.get('error')}", level="ERROR")
             else:
-                self.log(f"Service '{service_name}' returned: {res.get('Return')} ({res['latency_ms']}ms)", level="INFO")
+                self.log(f"Service '{service_name}' returned: {res.get('Return')} ({res['latency_ms']}ms){sim_tag}", level="INFO")
 
         # TYPE 2: Order-based Relationship (Run B only if A succeeds)
         elif step_type in ("Type2", "order"):
@@ -417,11 +465,16 @@ class AppExecutionContext:
             service_b = step.get("service_b")
             res_a = self._invoke_service(service_a, step.get("inputs_a", "()"))
             if res_a.get("success") and res_a.get("Status") == "SUCCESS":
-                self.log(f"Order condition met: '{service_a}' completed successfully. Triggering '{service_b}'.")
+                sim_a = " [SIMULATED]" if res_a.get("simulated") else ""
+                self.log(f"Order condition met: '{service_a}' completed successfully{sim_a}. Triggering '{service_b}'.")
                 res_b = self._invoke_service(service_b, step.get("inputs_b", "(1)"))
-                self.log(f"Service '{service_b}' executed on {res_b['_host']}:{res_b['_port']} -> {res_b.get('Return')}")
+                sim_b = " [SIMULATED]" if res_b.get("simulated") else ""
+                if not res_b.get("success"):
+                    self.log(f"[ERROR] Service '{service_b}' failed: {res_b.get('error')}", level="ERROR")
+                else:
+                    self.log(f"Service '{service_b}' executed on {res_b['_host']}:{res_b['_port']} -> {res_b.get('Return')}{sim_b}")
             else:
-                self.log(f"Order check: Service A '{service_a}' did not succeed. Skipping Service B.", level="WARN")
+                self.log(f"Order check: Service A '{service_a}' did not succeed ({res_a.get('error', 'error')}). Skipping Service B.", level="WARN")
 
         # TYPE 3: Condition-based Relationship (Run B if A return value op val)
         elif step_type in ("Type3", "condition"):
@@ -432,19 +485,39 @@ class AppExecutionContext:
             thresh = self._resolve_template(step.get("threshold", 0))
 
             res_a = self._invoke_service(service_a, step.get("inputs_a", "()"))
+            if not res_a.get("success"):
+                self.log(f"[ERROR] Condition check aborted: '{service_a}' failed ({res_a.get('error')})", level="ERROR")
+                return
+
+            sim_a = " [SIMULATED]" if res_a.get("simulated") else ""
             val_a = res_a.get("Return")
-            cond_met = self._eval_comparison(val_a, op, thresh)
-            self.log(f"Condition test: '{service_a}'={val_a} {op} {thresh} -> {cond_met}")
+            if re.fullmatch(r'\{[a-zA-Z_][a-zA-Z0-9_]*\}', str(thresh).strip()):
+                self.log(f"[ERROR] Condition check aborted: undefined variable '{thresh}'", level="ERROR")
+                return
+            try:
+                cond_met = self._eval_comparison(val_a, op, thresh)
+            except Exception as ex:
+                self.log(f"[ERROR] Condition check aborted: {ex}", level="ERROR")
+                return
+            self.log(f"Condition test: '{service_a}'={val_a} {op} {thresh} -> {cond_met}{sim_a}")
 
             if cond_met:
                 res_b = self._invoke_service(service_b, inputs_b)
-                self.log(f"Triggered action '{service_b}' with {res_b['_inputs']} on {res_b['_host']}:{res_b['_port']}")
+                sim_b = " [SIMULATED]" if res_b.get("simulated") else ""
+                if not res_b.get("success"):
+                    self.log(f"[ERROR] Action '{service_b}' failed: {res_b.get('error')}", level="ERROR")
+                else:
+                    self.log(f"Triggered action '{service_b}' with {res_b['_inputs']} on {res_b['_host']}:{res_b['_port']}{sim_b}")
             else:
                 else_service = step.get("else_service")
                 if else_service:
                     else_inputs = step.get("else_inputs", "(0)")
                     res_e = self._invoke_service(else_service, else_inputs)
-                    self.log(f"Condition not met. Triggered fallback '{else_service}' with {res_e['_inputs']} on {res_e['_host']}:{res_e['_port']}")
+                    sim_e = " [SIMULATED]" if res_e.get("simulated") else ""
+                    if not res_e.get("success"):
+                        self.log(f"[ERROR] Fallback '{else_service}' failed: {res_e.get('error')}", level="ERROR")
+                    else:
+                        self.log(f"Condition not met. Triggered fallback '{else_service}' with {res_e['_inputs']} on {res_e['_host']}:{res_e['_port']}{sim_e}")
 
         # TYPE 4: User Interaction (Interactive Input Prompt / Output Notification)
         elif step_type in ("Type4", "interaction"):
@@ -490,40 +563,68 @@ class AppExecutionContext:
             expr = self._resolve_template(expr)
 
             step_cache: Dict[str, Any] = {}
+            any_simulated = False
             known_services = {s["name"] for s in self.registry.get_space_snapshot().get("services", [])}
 
             def resolve_operand(tok: str) -> Any:
+                nonlocal any_simulated
                 # Strip quotes
                 if (tok.startswith('"') and tok.endswith('"')) or (tok.startswith("'") and tok.endswith("'")):
                     return tok[1:-1]
-                # Bare {var} (if not replaced by template yet)
+                # Bare {var} (if not replaced by template yet -> undefined variable)
                 if tok.startswith("{") and tok.endswith("}"):
                     vn = tok[1:-1]
-                    return self.variables.get(vn, self.last_results.get(vn, 0))
-                # Function-style or bare service identifier
-                ident = tok[:-2].strip() if tok.endswith("()") else tok
-                if ident in known_services:
-                    if ident not in step_cache:
-                        r = self._invoke_service(ident, "()")
-                        step_cache[ident] = r.get("Return", 0)
-                    return step_cache[ident]
+                    if vn in self.variables:
+                        return self.variables[vn]
+                    if vn in self.last_results:
+                        return self.last_results[vn]
+                    raise RuntimeError(f"Undefined variable '{tok}' in Type 5 expression")
+                # Function-style (including whitespace/args inside parens) or service identifier
+                m_call = re.match(r'^([a-zA-Z_][a-zA-Z0-9_]*)\s*\((.*)\)$', tok)
+                has_parens = m_call is not None
+                ident = m_call.group(1) if m_call else tok
+                call_inputs = f"({m_call.group(2).strip()})" if m_call else "()"
+                if ident in known_services or has_parens or ident.startswith(("Read_", "Get_", "Set_")):
+                    cache_key = f"{ident}{call_inputs}"
+                    if cache_key not in step_cache:
+                        r = self._invoke_service(ident, call_inputs)
+                        if not r.get("success"):
+                            raise RuntimeError(f"Service '{ident}' failed: {r.get('error')}")
+                        if r.get("simulated"):
+                            any_simulated = True
+                        step_cache[cache_key] = r.get("Return", 0)
+                    return step_cache[cache_key]
                 if ident in self.variables:
                     return self.variables[ident]
                 return parse_service_result(ident)
 
             evaluator = LogicalExpressionEvaluator(resolve_operand, self._eval_comparison)
-            logic_met, detail_trace = evaluator.evaluate(expr)
-            self.log(f"[Type 5 Logic] {expr} => {logic_met} ({detail_trace})")
+            try:
+                logic_met, detail_trace = evaluator.evaluate(expr)
+            except Exception as ex:
+                self.log(f"[ERROR] Type 5 Logic aborted: {ex}", level="ERROR")
+                return
+
+            sim_tag = " [SIMULATED]" if any_simulated else ""
+            self.log(f"[Type 5 Logic] {expr} => {logic_met} ({detail_trace}){sim_tag}")
 
             service_b = step.get("service_b")
             inputs_b = step.get("inputs_b", "(1)")
             if logic_met and service_b:
                 res_b = self._invoke_service(service_b, inputs_b)
-                self.log(f"[Type 5 Action] Triggered '{service_b}' with {res_b['_inputs']} on {res_b['_host']}:{res_b['_port']}")
+                sim_b = " [SIMULATED]" if res_b.get("simulated") else ""
+                if not res_b.get("success"):
+                    self.log(f"[ERROR] Type 5 action '{service_b}' failed: {res_b.get('error')}", level="ERROR")
+                else:
+                    self.log(f"[Type 5 Action] Triggered '{service_b}' with {res_b['_inputs']} on {res_b['_host']}:{res_b['_port']}{sim_b}")
             elif not logic_met and step.get("else_service"):
                 else_srv = step["else_service"]
                 res_e = self._invoke_service(else_srv, step.get("else_inputs", "(0)"))
-                self.log(f"[Type 5 Else] Fallback '{else_srv}' with {res_e['_inputs']} on {res_e['_host']}:{res_e['_port']}")
+                sim_e = " [SIMULATED]" if res_e.get("simulated") else ""
+                if not res_e.get("success"):
+                    self.log(f"[ERROR] Type 5 fallback '{else_srv}' failed: {res_e.get('error')}", level="ERROR")
+                else:
+                    self.log(f"[Type 5 Else] Fallback '{else_srv}' with {res_e['_inputs']} on {res_e['_host']}:{res_e['_port']}{sim_e}")
 
         # GROUP: Nested sequential block delimiter { S1; S2; ... }
         elif step_type in ("Group", "block"):
@@ -550,13 +651,13 @@ class AppExecutionContext:
                     if self.stop_requested.is_set():
                         break
                     self._execute_step(step, idx)
-                    if not self.stop_requested.is_set():
-                        time.sleep(0.35)
+                    if self.stop_requested.wait(0.35):
+                        break
 
-                if not loop_mode:
+                if not loop_mode or self.stop_requested.is_set():
                     break
-                else:
-                    time.sleep(loop_interval)
+                if self.stop_requested.wait(loop_interval):
+                    break
 
             if not self.stop_requested.is_set():
                 self.status = "Completed"

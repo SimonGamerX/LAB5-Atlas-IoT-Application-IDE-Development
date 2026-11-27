@@ -27,13 +27,19 @@ from backend.app_manager import AppManager
 logger = logging.getLogger("AtlasServer")
 
 def get_local_ip() -> str:
-    """Detects primary network address where IDE is launched."""
+    """Detects primary network address where IDE is launched (works offline too)."""
     s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     try:
         s.connect(("8.8.8.8", 80))
         ip = s.getsockname()[0]
     except Exception:
         ip = "127.0.0.1"
+        try:
+            hostname_ip = socket.gethostbyname(socket.gethostname())
+            if hostname_ip and not hostname_ip.startswith("127."):
+                ip = hostname_ip
+        except Exception:
+            pass
     finally:
         s.close()
     return ip
@@ -88,16 +94,16 @@ class AtlasRequestHandler(SimpleHTTPRequestHandler):
         query = urllib.parse.parse_qs(parsed.query)
 
         if path == "/api/apps/delete":
-            name = query.get("name", [""])[0]
-            if not name:
+            identifier = query.get("filename", [""])[0] or query.get("name", [""])[0]
+            if not identifier:
                 content_length = int(self.headers.get("Content-Length", 0))
                 if content_length > 0:
                     try:
                         data = json.loads(self.rfile.read(content_length).decode("utf-8"))
-                        name = data.get("name", "")
+                        identifier = data.get("filename") or data.get("name", "")
                     except Exception:
                         pass
-            res = self.app_manager.delete_app(name)
+            res = self.app_manager.delete_app(identifier)
             self._send_json(res)
         else:
             self._send_json({"error": "Not Found"}, status=404)
@@ -113,7 +119,12 @@ class AtlasRequestHandler(SimpleHTTPRequestHandler):
                 "simulator_active": self.simulator_enabled,
                 "target_ip": getattr(self, "target_ip", "127.0.0.1"),
                 "target_port": getattr(self, "target_port", 6668),
-                "working_dir": self.app_manager.working_dir
+                "working_dir": self.app_manager.working_dir,
+                "multicast_active": getattr(self.listener, "multicast_active", False),
+                "mqtt_connected": getattr(self.listener, "mqtt_connected", False),
+                "space_filter_enabled": getattr(self.registry, "filter_space_id", True),
+                "has_real_things": any(t.source == "discovered" for t in self.registry.things.values()),
+                "has_simulated_things": any(t.source == "simulated" for t in self.registry.things.values())
             }
             self._send_json(snapshot)
 
@@ -148,31 +159,61 @@ class AtlasRequestHandler(SimpleHTTPRequestHandler):
         elif path == "/api/config":
             self._send_json({"working_dir": self.app_manager.working_dir})
 
+        elif path == "/api/target/scan":
+            self._send_json({"detected": self._scan_arp_pis()})
+
         else:
             self._send_json({"error": "Unknown API endpoint"}, status=404)
 
+    def _scan_arp_pis(self) -> list:
+        """Auto-discovers Raspberry Pi nodes on the local subnet via ARP table (cross-platform)."""
+        import subprocess, re
+        detected_pis = []
+        rpi_ouis = {"d4:91:0f", "b8:27:eb", "dc:a6:32", "e4:5f:01", "28:cd:c1", "d8:3a:dd", "2c:cf:67"}
+        try:
+            res = subprocess.run(["arp", "-a"], capture_output=True, text=True, timeout=3.0)
+            for line in res.stdout.splitlines():
+                ip_match = re.search(r'\b(\d{1,3}(?:\.\d{1,3}){3})\b', line)
+                mac_match = re.search(r'((?:[0-9a-fA-F]{1,2}[:-]){5}[0-9a-fA-F]{1,2})', line)
+                if ip_match and mac_match:
+                    ip_str = ip_match.group(1)
+                    raw_mac = mac_match.group(1).lower().replace("-", ":")
+                    norm_mac = ":".join(part.zfill(2) for part in raw_mac.split(":"))
+                    if norm_mac[:8] in rpi_ouis:
+                        detected_pis.append({"ip": ip_str, "mac": norm_mac})
+        except Exception as e:
+            logger.warning(f"ARP scan failed: {e}")
+        return detected_pis
+
     def _handle_api_post(self, path: str, data: dict):
         if path == "/api/apps/save":
-            app_def = data.get("app", data)
-            custom_filename = data.get("filename")
-            res = self.app_manager.save_app(app_def, custom_filename)
-            self._send_json(res)
+            try:
+                app_def = data.get("app", data)
+                custom_filename = data.get("filename")
+                res = self.app_manager.save_app(app_def, custom_filename)
+                self._send_json(res)
+            except Exception as e:
+                self._send_json({"success": False, "error": str(e)}, status=400)
 
         elif path == "/api/apps/activate":
-            name = data.get("name")
-            res = self.app_manager.activate_app(name)
+            identifier = data.get("filename") or data.get("name")
+            res = self.app_manager.activate_app(identifier)
             self._send_json(res)
 
         elif path == "/api/apps/stop":
-            name = data.get("name")
-            res = self.app_manager.stop_app(name)
+            identifier = data.get("filename") or data.get("name")
+            res = self.app_manager.stop_app(identifier)
             self._send_json(res)
 
         elif path == "/api/apps/respond":
-            name = data.get("name", "")
+            identifier = data.get("filename") or data.get("name", "")
             value = data.get("value", "")
-            res = self.app_manager.respond_to_app(name, value)
+            res = self.app_manager.respond_to_app(identifier, value)
             self._send_json(res)
+
+        elif path == "/api/logs/clear":
+            self.app_manager.clear_logs()
+            self._send_json({"success": True})
 
         elif path == "/api/target/set":
             target_ip = data.get("ip", "127.0.0.1").strip()
@@ -180,20 +221,25 @@ class AtlasRequestHandler(SimpleHTTPRequestHandler):
             thing_id = data.get("thing_id", "")
             is_simulator = bool(data.get("simulator", False))
             AtlasRequestHandler.simulator_enabled = is_simulator
-            AtlasRequestHandler.target_ip = target_ip
-            AtlasRequestHandler.target_port = target_port
 
             if is_simulator:
+                AtlasRequestHandler.target_ip = "127.0.0.1"
+                AtlasRequestHandler.target_port = 6668
                 self.mock_server.start()
-                self.registry.update_target_hardware("127.0.0.1", 6668)
+                inject_mock_space(self.registry, rpi_ip="127.0.0.1", port=6668)
             else:
+                AtlasRequestHandler.target_ip = target_ip
+                AtlasRequestHandler.target_port = target_port
                 self.mock_server.stop()
+                self.registry.clear_simulated()
                 self.registry.update_target_hardware(target_ip, target_port, thing_id)
+
+            self.app_manager.set_default_target(AtlasRequestHandler.target_ip, AtlasRequestHandler.target_port)
 
             self._send_json({
                 "success": True,
-                "target_ip": target_ip if not is_simulator else "127.0.0.1",
-                "target_port": target_port if not is_simulator else 6668,
+                "target_ip": AtlasRequestHandler.target_ip,
+                "target_port": AtlasRequestHandler.target_port,
                 "thing_id": thing_id,
                 "simulator_active": is_simulator
             })
@@ -203,35 +249,25 @@ class AtlasRequestHandler(SimpleHTTPRequestHandler):
             target_ip = data.get("ip", "127.0.0.1").strip()
             target_port = int(data.get("port", 6668))
             thing_id = data.get("thing_id", "MySmartThing01")
-            test_service = "Read_Light_Level" if thing_id == "MySmartThing01" else "Read_Temperature"
-            res = send_atlas_service_call(target_ip, target_port, thing_id, "MySmartSpace", test_service, "()", timeout=3.0)
+            thing_services = [s for s in self.registry.services.values() if s.thing_id == thing_id]
+            sensor_srv = next((s for s in thing_services if s.is_sensor()), None)
+            if sensor_srv:
+                test_service = sensor_srv.name
+            elif thing_services:
+                test_service = thing_services[0].name
+            else:
+                test_service = "Read_Light_Level" if thing_id == "MySmartThing01" else "Read_Temperature"
+            res = send_atlas_service_call(target_ip, target_port, thing_id, self.registry.space_id or "MySmartSpace", test_service, "()", timeout=3.0)
             if not res.get("success") and target_port != 8080:
                 # Fallback check to port 8080 (Lab 4 Part One server)
-                res_8080 = send_atlas_service_call(target_ip, 8080, thing_id, "MySmartSpace", test_service, "()", timeout=2.0)
+                res_8080 = send_atlas_service_call(target_ip, 8080, thing_id, self.registry.space_id or "MySmartSpace", test_service, "()", timeout=2.0)
                 if res_8080.get("success"):
                     res = res_8080
                     res["suggested_port"] = 8080
             self._send_json(res)
 
         elif path == "/api/target/scan":
-            # Auto-discovers Raspberry Pi nodes on the local subnet
-            import subprocess, re
-            detected_pis = []
-            try:
-                res = subprocess.run(["arp", "-a"], capture_output=True, text=True, timeout=3.0)
-                # Raspberry Pi Foundation MAC OUI prefixes: d4-91-0f, b8-27-eb, dc-a6-32, e4-5f-01
-                for line in res.stdout.splitlines():
-                    lower = line.lower()
-                    if any(oui in lower for oui in ["d4-91-0f", "b8-27-eb", "dc-a6-32", "e4-5f-01", "28-cd-c1"]):
-                        parts = line.split()
-                        if len(parts) >= 2:
-                            detected_pis.append({"ip": parts[0], "mac": parts[1]})
-            except Exception:
-                pass
-            if not detected_pis:
-                # Fallback to known live host if reachable
-                detected_pis.append({"ip": "192.168.1.50", "mac": "d4-91-0f-38-7e-ba"})
-            self._send_json({"detected": detected_pis})
+            self._send_json({"detected": self._scan_arp_pis()})
 
         elif path == "/api/target/selftest":
             # Complete hardware self-test sequence
@@ -264,44 +300,60 @@ class AtlasRequestHandler(SimpleHTTPRequestHandler):
             results["temp"] = r_temp.get("Return")
             results["temp_ok"] = r_temp.get("success", False)
 
-            overall = results["red_led"] or results["green_led"] or results["light_ok"] or results["temp_ok"]
+            overall = bool(results["red_led"] and results["green_led"] and results["light_ok"] and results["temp_ok"])
+            partial = bool(results["red_led"] or results["green_led"] or results["light_ok"] or results["temp_ok"])
             self._send_json({
                 "success": overall,
+                "partial": partial,
                 "results": results,
                 "active_port": r_light.get("active_port", target_port)
             })
 
         elif path == "/api/simulator/toggle":
-            enabled = data.get("enabled", not self.simulator_enabled)
+            enabled = bool(data.get("enabled", not self.simulator_enabled))
             AtlasRequestHandler.simulator_enabled = enabled
             if enabled:
                 inject_mock_space(self.registry)
                 self.mock_server.start()
             else:
                 self.mock_server.stop()
+                self.registry.clear_simulated()
             self._send_json({"simulator_active": self.simulator_enabled})
 
         elif path == "/api/config":
-            new_dir = data.get("working_dir")
-            if new_dir:
-                self.app_manager.set_working_directory(new_dir)
-            self._send_json({"working_dir": self.app_manager.working_dir})
+            try:
+                new_dir = data.get("working_dir")
+                if new_dir is not None:
+                    self.app_manager.set_working_directory(new_dir)
+                self._send_json({"success": True, "working_dir": self.app_manager.working_dir})
+            except Exception as e:
+                self._send_json({"success": False, "error": str(e)}, status=400)
 
         elif path == "/api/service/call":
             # Direct manual service invocation
             from backend.app_runtime import send_atlas_service_call
             sname = data.get("service_name")
+            req_thing_id = data.get("thing_id", "")
             inputs = data.get("inputs", "()")
-            # Resolve
-            host, port, tid, sid = "127.0.0.1", 6668, "MySmartThing01", "MySmartSpace"
-            for s in self.registry.services.values():
-                if s.name == sname:
-                    tid = s.thing_id
-                    sid = s.space_id
-                    t = self.registry.things.get(tid)
-                    if t:
-                        host, port = t.ip, t.port
-                    break
+            # Resolve target Thing (preferring explicit thing_id when provided)
+            host, port, tid, sid = getattr(self, "target_ip", "127.0.0.1"), getattr(self, "target_port", 6668), req_thing_id or "MySmartThing01", "MySmartSpace"
+            matched = None
+            if req_thing_id:
+                for s in self.registry.services.values():
+                    if s.thing_id == req_thing_id and s.name == sname:
+                        matched = s
+                        break
+            if not matched:
+                for s in self.registry.services.values():
+                    if s.name == sname:
+                        matched = s
+                        break
+            if matched:
+                tid = matched.thing_id
+                sid = matched.space_id
+                t = self.registry.things.get(tid)
+                if t:
+                    host, port = t.ip, t.port
             res = send_atlas_service_call(host, port, tid, sid, sname, inputs)
             self._send_json(res)
 

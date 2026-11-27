@@ -43,19 +43,29 @@ def main():
     print("   Professor: Sumi Helal | Academic Year 2026-2027")
     print("=" * 65)
 
-    # Parse optional RPi IP from command line (e.g. python run_ide.py 192.168.1.150 6668)
+    # Parse CLI mode:
+    # - Default: Real Discovery Mode (listens to UDP Multicast + MQTT, no fake tweets)
+    # - --sim / --simulator: Starts MockAtlasThingServer and injects simulated Lab 4 tweets
+    # - --all-spaces: Accept tweets from any Space ID (default filters to MySmartSpace)
+    # - <RPi_IP> [port]: Real Hardware Mode targeting explicit RPi IP/port
     target_rpi_ip = "127.0.0.1"
     target_rpi_port = 6668
-    simulator_enabled = True
+    simulator_enabled = any(arg in ("--sim", "--simulator") for arg in sys.argv[1:])
+    filter_space = not ("--all-spaces" in sys.argv[1:])
 
-    if len(sys.argv) > 1 and not sys.argv[1].startswith("-"):
-        target_rpi_ip = sys.argv[1].strip()
-        target_rpi_port = int(sys.argv[2]) if len(sys.argv) > 2 else 6668
+    positional_args = [arg for arg in sys.argv[1:] if not arg.startswith("-")]
+    if positional_args:
+        target_rpi_ip = positional_args[0].strip()
+        target_rpi_port = int(positional_args[1]) if len(positional_args) > 1 else 6668
         simulator_enabled = False
         print(f"[!] REAL HARDWARE MODE ENABLED: Targeting Raspberry Pi at {target_rpi_ip}:{target_rpi_port}")
+    elif simulator_enabled:
+        print("[i] SIMULATOR MODE ENABLED (--sim): Using local MockAtlasThingServer on 127.0.0.1:6668")
+    else:
+        print("[i] REAL DISCOVERY MODE: Listening for live Atlas UDP/MQTT tweets (enable Simulator in UI if offline)")
 
     # 1. Initialize Smart Space Registry
-    registry = SmartSpaceRegistry(space_id="MySmartSpace")
+    registry = SmartSpaceRegistry(space_id="MySmartSpace", filter_space_id=filter_space)
 
     # 2. Start Background Tweet Listener (Multicast + MQTT)
     listener = TweetListener(registry)
@@ -65,11 +75,16 @@ def main():
     mock_server = MockAtlasThingServer(port=6668, host="127.0.0.1")
     if simulator_enabled:
         mock_server.start()
-        print(f"[i] Mock Simulator listening on 127.0.0.1:6668 (can switch to real RPi in dashboard)")
-    inject_mock_space(registry, rpi_ip=target_rpi_ip, port=target_rpi_port)
+        inject_mock_space(registry, rpi_ip="127.0.0.1", port=6668)
+        print("[i] Mock Simulator listening on 127.0.0.1:6668 (all mock responses tagged Simulated=True)")
 
-    # 4. Initialize App Manager
-    app_manager = AppManager(working_dir=APPS_DIR, registry=registry)
+    # 4. Initialize App Manager (propagate default target IP/port for direct hardware mode)
+    app_manager = AppManager(
+        working_dir=APPS_DIR,
+        registry=registry,
+        default_host=target_rpi_ip,
+        default_port=target_rpi_port
+    )
 
     # 5. Configure Request Handler
     local_ip = get_local_ip()
@@ -99,7 +114,8 @@ def main():
 
     print(f"\n[+] Atlas Smart Space Registry initialized.")
     print(f"[+] UDP Multicast Listener running on 232.1.1.1:1235")
-    print(f"[+] TCP Service Server active on port 6668")
+    print(f"[+] MQTT Listener subscribing to broker.hivemq.com:1883 (/Atlas/#)")
+    print(f"[+] Runtime Mode: {'SIMULATOR (127.0.0.1:6668)' if simulator_enabled else f'REAL DISCOVERY / HARDWARE ({target_rpi_ip}:{target_rpi_port})'}")
     print(f"[+] Working Directory: {os.path.abspath(APPS_DIR)}")
     print(f"[+] Discovered {len(registry.things)} Thing(s), {len(registry.services)} Service(s), {len(registry.relationships)} Relationship(s)")
     print("-" * 65)

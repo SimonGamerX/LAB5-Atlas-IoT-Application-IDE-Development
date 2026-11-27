@@ -15,6 +15,22 @@
   </script>
 </head>
 <body>
+  <!-- Startup Smart Space Discovery Freeze Splash (Req 1 & Notes) -->
+  <div id="discoverySplash" class="discovery-splash" role="dialog" aria-modal="true" aria-labelledby="splashTitle">
+    <div class="splash-card">
+      <div class="splash-spinner" id="splashSpinner"></div>
+      <h2 id="splashTitle">Scanning Atlas Smart Space&hellip;</h2>
+      <p id="splashSubtitle" class="splash-sub">
+        Listening in background on UDP Multicast (<code>232.1.1.1:1235</code>) and HiveMQ MQTT (<code>/Atlas/#</code>) for Thing, Entity, Service, and Relationship tweets.
+      </p>
+      <div id="splashCounts" class="splash-counts mono">Discovered: 0 Things &middot; 0 Services &middot; 0 Relationships</div>
+      <div id="splashFallbackActions" class="splash-actions" style="display: none;">
+        <button id="btnSplashEnableSim" class="btn btn-primary btn-sm" type="button">Enable Mock Simulator (Demo Mode)</button>
+        <button id="btnSplashContinue" class="btn btn-secondary btn-sm" type="button">Continue Listening (Real Space)</button>
+      </div>
+    </div>
+  </div>
+
   <div class="app-frame">
     <!-- Top Application Chrome -->
     <header class="app-chrome">
@@ -38,6 +54,9 @@
         <span id="metaDiscovery" class="status-pill online">
           <span class="status-dot"></span>
           Listening to tweets
+        </span>
+        <span id="metaSimBadge" class="status-pill sim-pill" style="display: none;" title="Simulator mode active — sensor readings are generated locally, not from physical hardware">
+          SIMULATED
         </span>
         <button id="btnThemeToggle" class="btn btn-secondary btn-xs btn-theme-toggle" type="button" aria-label="Switch color theme" aria-pressed="false" title="Switch between Light and Dark theme">
           <svg class="ui-icon theme-icon-moon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M13.5 9.8A5.5 5.5 0 016.2 2.5a5.5 5.5 0 107.3 7.3z" stroke-linejoin="round"/></svg>
@@ -246,56 +265,77 @@
                 </div>
 
                 <div class="panel-box">
-                  <div class="panel-header">Construct Palette</div>
+                  <div class="panel-header">Construct Palette <span class="tone-muted" style="font-weight:400; font-size:10.5px;">Click or Drag</span></div>
                   <div class="construct-list">
-                    <button class="btn-construct" data-type="Type1">
+                    <button class="btn-construct" data-type="Type1" draggable="true">
                       <strong>Type 1 — Sequential</strong>
                       <span>Step execution: S1</span>
                     </button>
-                    <button class="btn-construct" data-type="Type2">
+                    <button class="btn-construct" data-type="Type2" draggable="true">
                       <strong>Type 2 — Order</strong>
                       <span>Sequential pair: S1 &rarr; S2</span>
                     </button>
-                    <button class="btn-construct" data-type="Type3">
+                    <button class="btn-construct" data-type="Type3" draggable="true">
                       <strong>Type 3 — Condition</strong>
                       <span>If sensor &gt; thr then actuator</span>
                     </button>
-                    <button class="btn-construct" data-type="Type4">
+                    <button class="btn-construct" data-type="Type4" draggable="true">
                       <strong>Type 4 — Interaction</strong>
                       <span>User input prompt / output alert</span>
                     </button>
-                    <button class="btn-construct" data-type="Type5">
+                    <button class="btn-construct" data-type="Type5" draggable="true">
                       <strong>Type 5 — Compound Logic</strong>
                       <span>Boolean AND / OR with ( ) gates</span>
                     </button>
+                  </div>
+                </div>
+
+                <div class="panel-box">
+                  <div class="panel-header">Services &amp; Relationships</div>
+                  <div class="palette-section">
+                    <div class="palette-subheading">Discovered Services</div>
+                    <div id="paletteServicesList" class="palette-sublist"></div>
+                    <div class="palette-subheading" style="margin-top:8px;">Discovered Relationships</div>
+                    <div id="paletteRelsList" class="palette-sublist"></div>
                   </div>
                 </div>
               </aside>
 
               <!-- Column 2: Visual / JSON App Canvas -->
               <div class="ide-canvas-box">
-                <div class="canvas-top-bar">
+                <div id="editorWelcomePrompt" class="editor-welcome-prompt">
+                  <img src="assets/app_icon.svg" alt="" width="40" height="40" style="opacity:0.9;">
+                  <h3>Atlas IoT Application Editor</h3>
+                  <p>Would you like to <strong>upload an existing App</strong> (or double-click a saved <code>.iot</code> file on the left) or <strong>start a new App</strong>?</p>
+                  <div class="welcome-actions">
+                    <button id="btnWelcomeNewApp" class="btn btn-primary btn-sm" type="button">+ Start New App</button>
+                    <button id="btnWelcomeUpload" class="btn btn-secondary btn-sm" type="button">Upload .iot File</button>
+                  </div>
+                </div>
+
+                <div id="editorTopBar" class="canvas-top-bar" style="display: none;">
                   <div class="canvas-meta-inputs">
-                    <input type="text" id="appInputName" placeholder="Application name" value="CircadianComfortGuard">
-                    <input type="text" id="appInputDesc" placeholder="Short description" value="Photothermal Guardian" class="desc-input">
+                    <input type="text" id="appInputName" placeholder="Application name" value="NewApp">
+                    <input type="text" id="appInputDesc" placeholder="Short description" value="Custom composed IoT app" class="desc-input">
                     <label class="loop-toggle">
-                      <input type="checkbox" id="chkAppLoop" checked> Loop
+                      <input type="checkbox" id="chkAppLoop"> Loop
                       <input type="number" id="numLoopInterval" value="3" min="0.5" step="0.5"> s
                     </label>
                   </div>
                   <div class="canvas-actions">
                     <button id="btnClearEditor" class="btn btn-secondary btn-xs" title="Clear Canvas">Clear</button>
-                    <button id="btnSaveApp" class="btn btn-secondary btn-xs" title="Save to .iot file">Save</button>
+                    <button id="btnSaveApp" class="btn btn-secondary btn-xs" title="Save App to .iot file">Save App</button>
                     <button id="btnFinalizeApp" class="btn btn-primary btn-xs" title="Finalize and register application">Finalize</button>
                     <div class="mode-toggle">
                       <button id="btnModeVisual" class="btn-mode active">Visual</button>
                       <button id="btnModeJson" class="btn-mode">JSON</button>
                     </div>
+                    <button id="btnCloseEditor" class="btn btn-secondary btn-xs" title="Close Editor">&times;</button>
                   </div>
                 </div>
 
                 <!-- Visual Steps Editor Area -->
-                <div id="canvasStepsList" class="steps-scroll-area">
+                <div id="canvasStepsList" class="steps-scroll-area" style="display: none;">
                   <!-- Steps populated by JS -->
                 </div>
 
@@ -305,49 +345,53 @@
                 </div>
               </div>
             </div>
-
-            <!-- Bottom Docked Status & Live Execution Panel -->
-            <div class="ide-console-box">
-              <div class="console-top-bar">
-                <div class="console-title">
-                  <span class="pulse-dot" id="statusPulseDot"></span>
-                  <strong>Status &amp; Execution Console</strong>
-                  <span class="console-sub">(<span id="activeAppCount" class="tabular">0</span> active)</span>
-                </div>
-                <button id="btnClearLogs" class="btn btn-secondary btn-xs">Clear logs</button>
-              </div>
-
-              <!-- Module 13 Type 4 Interactive Prompt / Output Banner -->
-              <div id="consoleInteractionBar" class="console-interaction-bar" style="display: none;"></div>
-
-              <div class="console-split">
-                <!-- Status Table (with Start Time aligned to Prof. Helal spec) -->
-                <div class="console-status-table-box">
-                  <table class="compact-status-table">
-                    <thead>
-                      <tr>
-                        <th>Application</th>
-                        <th>Status</th>
-                        <th>Start Time</th>
-                        <th>Last Reading / Action</th>
-                        <th class="col-right">Control</th>
-                      </tr>
-                    </thead>
-                    <tbody id="statusTableBody">
-                      <tr><td colspan="5" class="empty">No applications currently active.</td></tr>
-                    </tbody>
-                  </table>
-                </div>
-
-                <!-- Scrollable Execution Trace -->
-                <div id="traceBody" class="console-log-feed-box">
-                  <div class="log-welcome">System ready. Select or compose an app and click Run to observe live execution.</div>
-                </div>
-              </div>
-            </div>
           </div>
         </section>
       </main>
+
+      <!-- Bottom Docked Status & Live Execution Panel (Always visible across all tabs per Req 4) -->
+      <div class="ide-console-box docked-bottom-panel" id="ideConsoleBox">
+        <div class="console-top-bar">
+          <div class="console-title">
+            <span class="pulse-dot" id="statusPulseDot"></span>
+            <strong>Status Panel &amp; Execution Console</strong>
+            <span class="console-sub">(<span id="activeAppCount" class="tabular">0</span> active)</span>
+            <span id="consoleSimBadge" class="status-pill sim-pill" style="display: none; padding: 1px 7px; font-size: 10.5px;">SIMULATED</span>
+          </div>
+          <div style="display:flex; gap:6px; align-items:center;">
+            <button id="btnClearLogs" class="btn btn-secondary btn-xs" type="button">Clear logs</button>
+            <button id="btnToggleConsole" class="btn btn-secondary btn-xs" type="button">Minimize</button>
+          </div>
+        </div>
+
+        <!-- Module 13 Type 4 Interactive Prompt / Output Banner -->
+        <div id="consoleInteractionBar" class="console-interaction-bar" style="display: none;"></div>
+
+        <div class="console-split">
+          <!-- Status Table (with Start Time aligned to Prof. Helal spec) -->
+          <div class="console-status-table-box">
+            <table class="compact-status-table">
+              <thead>
+                <tr>
+                  <th>Application</th>
+                  <th>Status</th>
+                  <th>Start Time</th>
+                  <th>Last Reading / Action</th>
+                  <th class="col-right">Control</th>
+                </tr>
+              </thead>
+              <tbody id="statusTableBody">
+                <tr><td colspan="5" class="empty">No applications currently active.</td></tr>
+              </tbody>
+            </table>
+          </div>
+
+          <!-- Scrollable Execution Trace -->
+          <div id="traceBody" class="console-log-feed-box">
+            <div class="log-welcome">System ready. Select or compose an app and click Run to observe live execution.</div>
+          </div>
+        </div>
+      </div>
     </div>
   </div>
 

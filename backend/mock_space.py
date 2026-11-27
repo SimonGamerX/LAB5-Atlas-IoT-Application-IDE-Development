@@ -104,7 +104,8 @@ class MockAtlasThingServer:
             resp_payload: Dict[str, Any] = {
                 "Tweet Type": "Service response",
                 "Service Name": service_name,
-                "Status": "SUCCESS"
+                "Status": "SUCCESS",
+                "Simulated": True
             }
 
             if service_name == "Read_Light_Level":
@@ -150,7 +151,7 @@ def generate_lab4_tweets(rpi_ip: str = "127.0.0.1", port: int = 6668, rpi2_ip: s
     if rpi2_ip is None:
         rpi2_ip = "127.0.0.1" if rpi_ip == "127.0.0.1" else "192.168.1.102"
 
-    return [
+    tweets = [
         # ========================================================
         # RASPBERRY PI 1: Light Sensor & Red Alarm LED
         # ========================================================
@@ -363,6 +364,9 @@ def generate_lab4_tweets(rpi_ip: str = "127.0.0.1", port: int = 6668, rpi2_ip: s
             "SS name": "Set_Alarm_LED"
         }
     ]
+    for tweet in tweets:
+        tweet["_source"] = "simulated"
+    return tweets
 
 def inject_mock_space(registry: SmartSpaceRegistry, rpi_ip: str = "127.0.0.1", port: int = 6668, rpi2_ip: str = None, rpi2_port: int = 6668):
     """Feeds the simulated Lab 4 device tweets for both group RPis directly into the registry."""

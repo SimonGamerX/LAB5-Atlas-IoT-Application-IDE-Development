@@ -1,19 +1,26 @@
 /**
- * Atlas IoT Application Editor (GUI + Text Hybrid)
- * Requirement 3: Constructs Type 1, Type 2, Type 3, Clear, Finalize, and Save.
+ * Atlas IoT Application Editor (GUI Drag & Drop + JSON Hybrid)
+ * Requirement 3: Constructs Type 1-5, Drag-and-Drop, Clear, Finalize, and Context-Scoped Save.
  */
 
 class IoTAppEditor {
   constructor() {
+    this.isOpen = false;
+    this.savedFilename = null;
     this.steps = [];
     this.availableServices = [];
+    this.availableRelationships = [];
     this.onChangeCallback = null;
+    this._dragStepIdx = null;
     this.initModeToggles();
     this.initMetaListeners();
+    this.initDropZone();
+    this._syncEditorVisibility();
   }
 
   initMetaListeners() {
     document.getElementById("appInputName")?.addEventListener("input", () => this.notifyChange());
+    document.getElementById("appInputDesc")?.addEventListener("input", () => this.notifyChange());
     document.getElementById("chkAppLoop")?.addEventListener("change", () => this.notifyChange());
     document.getElementById("numLoopInterval")?.addEventListener("input", () => this.notifyChange());
   }
@@ -32,33 +39,102 @@ class IoTAppEditor {
     }
   }
 
-  initModeToggles() {
-    const btnVisual = document.getElementById("btnModeVisual");
-    const btnJson = document.getElementById("btnModeJson");
+  isJsonMode() {
+    return document.getElementById("btnModeJson")?.classList.contains("active") || false;
+  }
+
+  _syncEditorVisibility() {
+    const promptEl = document.getElementById("editorWelcomePrompt");
+    const topBar = document.getElementById("editorTopBar");
     const stepsBox = document.getElementById("canvasStepsList");
     const jsonBox = document.getElementById("canvasJsonContainer");
 
+    if (!this.isOpen) {
+      if (promptEl) promptEl.style.display = "flex";
+      if (topBar) topBar.style.display = "none";
+      if (stepsBox) stepsBox.style.display = "none";
+      if (jsonBox) jsonBox.style.display = "none";
+      return;
+    }
+
+    if (promptEl) promptEl.style.display = "none";
+    if (topBar) topBar.style.display = "flex";
+    const jsonActive = this.isJsonMode();
+    if (stepsBox) stepsBox.style.display = jsonActive ? "none" : "flex";
+    if (jsonBox) jsonBox.style.display = jsonActive ? "block" : "none";
+  }
+
+  initModeToggles() {
+    const btnVisual = document.getElementById("btnModeVisual");
+    const btnJson = document.getElementById("btnModeJson");
+
     btnVisual?.addEventListener("click", () => {
+      try {
+        this.syncFromJson(true);
+      } catch (err) {
+        alert(`Invalid JSON in editor:\n${err.message}`);
+        return;
+      }
       btnVisual.classList.add("active");
       btnJson?.classList.remove("active");
-      stepsBox.style.display = "flex";
-      jsonBox.style.display = "none";
-      this.syncFromJson();
+      this._syncEditorVisibility();
       this.render();
     });
 
     btnJson?.addEventListener("click", () => {
       btnJson.classList.add("active");
       btnVisual?.classList.remove("active");
-      stepsBox.style.display = "none";
-      jsonBox.style.display = "block";
+      this._syncEditorVisibility();
       this.syncToJson();
     });
 
-    // Construct buttons
+    // Construct buttons: Click AND Drag-and-Drop
     document.querySelectorAll(".btn-construct").forEach(btn => {
       btn.addEventListener("click", () => {
+        if (!this.isOpen) this.openNew();
         this.addStep(btn.dataset.type);
+      });
+      btn.addEventListener("dragstart", (e) => {
+        this._dragStepIdx = null;
+        e.dataTransfer.effectAllowed = "copy";
+        e.dataTransfer.setData("application/json", JSON.stringify({
+          kind: "construct",
+          type: btn.dataset.type
+        }));
+      });
+    });
+  }
+
+  initDropZone() {
+    const canvas = document.getElementById("canvasStepsList");
+    const welcome = document.getElementById("editorWelcomePrompt");
+    [canvas, welcome].forEach(zone => {
+      if (!zone) return;
+      zone.addEventListener("dragover", (e) => {
+        e.preventDefault();
+        e.dataTransfer.dropEffect = this._dragStepIdx !== null ? "move" : "copy";
+        zone.classList.add("drag-over");
+      });
+      zone.addEventListener("dragleave", () => {
+        zone.classList.remove("drag-over");
+      });
+      zone.addEventListener("drop", (e) => {
+        e.preventDefault();
+        zone.classList.remove("drag-over");
+        const raw = e.dataTransfer.getData("application/json");
+        if (!raw) return;
+        try {
+          const payload = JSON.parse(raw);
+          if (payload.kind === "reorder") return; // Handled on target step-card or end
+          if (!this.isOpen) this.openNew();
+          if (payload.kind === "construct") {
+            this.addStep(payload.type);
+          } else if (payload.kind === "service") {
+            this.addStep("Type1", payload.name);
+          } else if (payload.kind === "relationship") {
+            this.addRelationshipStep(payload.rel);
+          }
+        } catch (_) {}
       });
     });
   }
@@ -66,28 +142,140 @@ class IoTAppEditor {
   setServices(services) {
     this.availableServices = services || [];
     this.renderPalette();
-    this.render();
+    if (this.isOpen) this.render();
+  }
+
+  setRelationships(relationships) {
+    this.availableRelationships = relationships || [];
+    this.renderPalette();
   }
 
   renderPalette() {
-    const container = document.getElementById("paletteServicesList");
-    if (!container) return;
-    container.innerHTML = "";
+    const srvBox = document.getElementById("paletteServicesList");
+    if (srvBox) {
+      srvBox.innerHTML = "";
+      if (this.availableServices.length === 0) {
+        srvBox.innerHTML = `<span class="tone-muted" style="font-size:11px;">Waiting for tweets...</span>`;
+      } else {
+        this.availableServices.forEach(s => {
+          const chip = document.createElement("button");
+          chip.type = "button";
+          chip.className = `palette-chip ${s.is_sensor ? "sensor" : "actuator"}`;
+          chip.draggable = true;
+          chip.title = `Click or drag to add ${s.name}`;
+          chip.innerHTML = `+ ${this._escAttr(s.name)} <small>[${s.is_sensor ? "S" : "A"}]</small>`;
+          chip.addEventListener("click", () => {
+            if (!this.isOpen) this.openNew();
+            this.addStep("Type1", s.name);
+          });
+          chip.addEventListener("dragstart", (e) => {
+            this._dragStepIdx = null;
+            e.dataTransfer.effectAllowed = "copy";
+            e.dataTransfer.setData("application/json", JSON.stringify({
+              kind: "service",
+              name: s.name
+            }));
+          });
+          srvBox.appendChild(chip);
+        });
+      }
+    }
 
-    this.availableServices.forEach(s => {
-      const btn = document.createElement("button");
-      btn.className = "palette-srv-btn";
-      btn.innerHTML = `+ ${s.name} <span style="font-size:11px; color:${s.is_sensor ? 'var(--accent)' : 'var(--warning)'}">[${s.is_sensor ? 'Sensor' : 'Actuator'}]</span>`;
-      btn.addEventListener("click", () => {
-        this.addStep("Type1", s.name);
-      });
-      container.appendChild(btn);
-    });
+    const relBox = document.getElementById("paletteRelsList");
+    if (relBox) {
+      relBox.innerHTML = "";
+      if (this.availableRelationships.length === 0) {
+        relBox.innerHTML = `<span class="tone-muted" style="font-size:11px;">No relationships discovered yet.</span>`;
+      } else {
+        this.availableRelationships.forEach(rel => {
+          const isOrder = (rel.relation_type || "").toLowerCase().includes("order");
+          const chip = document.createElement("button");
+          chip.type = "button";
+          chip.className = `palette-chip palette-rel-chip ${isOrder ? "order" : "condition"}`;
+          chip.draggable = true;
+          chip.title = `${rel.description || rel.name} — Click or drag into editor`;
+          chip.innerHTML = `${this._escAttr(rel.fs_name)} &rarr; ${this._escAttr(rel.ss_name)} <small>[${isOrder ? "Order" : "Cond"}]</small>`;
+          chip.addEventListener("click", () => {
+            if (!this.isOpen) this.openNew();
+            this.addRelationshipStep(rel);
+          });
+          chip.addEventListener("dragstart", (e) => {
+            this._dragStepIdx = null;
+            e.dataTransfer.effectAllowed = "copy";
+            e.dataTransfer.setData("application/json", JSON.stringify({
+              kind: "relationship",
+              rel
+            }));
+          });
+          relBox.appendChild(chip);
+        });
+      }
+    }
+  }
+
+  openNew() {
+    this.isOpen = true;
+    this.savedFilename = null;
+    this.steps = [];
+    document.getElementById("btnModeVisual")?.classList.add("active");
+    document.getElementById("btnModeJson")?.classList.remove("active");
+    const nameEl = document.getElementById("appInputName");
+    const descEl = document.getElementById("appInputDesc");
+    const loopEl = document.getElementById("chkAppLoop");
+    const intEl = document.getElementById("numLoopInterval");
+    if (nameEl) nameEl.value = "NewApp";
+    if (descEl) descEl.value = "Custom composed IoT app";
+    if (loopEl) loopEl.checked = false;
+    if (intEl) intEl.value = "3";
+    this._syncEditorVisibility();
+    this.render();
+    this.syncToJson();
+    this.notifyChange();
+  }
+
+  closeEditor() {
+    this.isOpen = false;
+    this.savedFilename = null;
+    this.steps = [];
+    document.getElementById("btnModeVisual")?.classList.add("active");
+    document.getElementById("btnModeJson")?.classList.remove("active");
+    this._syncEditorVisibility();
+    this.notifyChange();
+  }
+
+  addRelationshipStep(rel) {
+    if (!rel) return;
+    if (this.isJsonMode()) this.syncFromJson(false);
+    const isOrder = (rel.relation_type || "").toLowerCase().includes("order");
+    const newStep = {
+      step_index: this.steps.length + 1,
+      type: isOrder ? "Type2" : "Type3",
+      description: rel.description || rel.name,
+      service_a: rel.fs_name || "Read_Temperature",
+      service_b: rel.ss_name || "Set_Cooling_Indicator"
+    };
+    if (isOrder) {
+      newStep.inputs_a = "()";
+      newStep.inputs_b = "(1)";
+    } else {
+      newStep.operator = rel.condition_op || ">";
+      const parsedThr = parseFloat(rel.condition_val);
+      newStep.threshold = Number.isNaN(parsedThr) ? 28 : parsedThr;
+      newStep.inputs_b = "(1)";
+      newStep.else_service = "";
+      newStep.else_inputs = "(0)";
+    }
+    this.steps.push(newStep);
+    this.render();
+    this.syncToJson();
+    this.notifyChange();
   }
 
   addStep(type, defaultService = "") {
+    if (this.isJsonMode()) this.syncFromJson(false);
     const s1 = defaultService || (this.availableServices[0] ? this.availableServices[0].name : "Read_Temperature");
-    const s2 = this.availableServices[1] ? this.availableServices[1].name : (this.availableServices[0] ? this.availableServices[0].name : "Set_Cooling_Indicator");
+    const actSrv = this.availableServices.find(s => s.is_actuator);
+    const s2 = (actSrv ? actSrv.name : null) || (this.availableServices[1] ? this.availableServices[1].name : "Set_Cooling_Indicator");
 
     const newStep = {
       step_index: this.steps.length + 1,
@@ -118,8 +306,8 @@ class IoTAppEditor {
       newStep.default_value = "27";
       newStep.message = "Circadian Guardian alert: comfort threshold triggered";
     } else if (type === "Type5") {
-      newStep.expression = `(Read_Light_Level < 20 AND Read_Temperature > 30)`;
-      newStep.service_b = "Set_Alarm_LED";
+      newStep.expression = "(Read_Light_Level < 20 AND Read_Temperature > 30)";
+      newStep.service_b = s2;
       newStep.inputs_b = "(1)";
       newStep.else_service = "";
       newStep.else_inputs = "(0)";
@@ -128,6 +316,17 @@ class IoTAppEditor {
     }
 
     this.steps.push(newStep);
+    this.render();
+    this.syncToJson();
+    this.notifyChange();
+  }
+
+  moveStep(index, delta) {
+    const target = index + delta;
+    if (target < 0 || target >= this.steps.length) return;
+    const [item] = this.steps.splice(index, 1);
+    this.steps.splice(target, 0, item);
+    this.steps.forEach((s, i) => { s.step_index = i + 1; });
     this.render();
     this.syncToJson();
     this.notifyChange();
@@ -143,9 +342,15 @@ class IoTAppEditor {
 
   clear() {
     this.steps = [];
-    document.getElementById("appInputName").value = "NewApp";
-    document.getElementById("appInputDesc").value = "Custom composed IoT app";
-    document.getElementById("chkAppLoop").checked = false;
+    this.savedFilename = null;
+    if (!this.isOpen) this.isOpen = true;
+    const nameEl = document.getElementById("appInputName");
+    const descEl = document.getElementById("appInputDesc");
+    const loopEl = document.getElementById("chkAppLoop");
+    if (nameEl) nameEl.value = "NewApp";
+    if (descEl) descEl.value = "Custom composed IoT app";
+    if (loopEl) loopEl.checked = false;
+    this._syncEditorVisibility();
     this.render();
     this.syncToJson();
     this.notifyChange();
@@ -153,19 +358,27 @@ class IoTAppEditor {
 
   loadApp(appData) {
     if (!appData) return;
-    this.steps = appData.steps || [];
+    this.isOpen = true;
+    this.savedFilename = appData.filename || null;
+    this.steps = Array.isArray(appData.steps) ? JSON.parse(JSON.stringify(appData.steps)) : [];
+    document.getElementById("btnModeVisual")?.classList.add("active");
+    document.getElementById("btnModeJson")?.classList.remove("active");
     document.getElementById("appInputName").value = appData.name || "LoadedApp";
     document.getElementById("appInputDesc").value = appData.description || "";
     document.getElementById("chkAppLoop").checked = !!appData.loop;
     document.getElementById("numLoopInterval").value = appData.loop_interval_sec || 3;
+    this._syncEditorVisibility();
     this.render();
     this.syncToJson();
     this.notifyChange();
   }
 
-  getAppDefinition() {
+  getAppDefinition(strict = false) {
+    if (this.isJsonMode()) {
+      this.syncFromJson(strict);
+    }
     const rawName = document.getElementById("appInputName")?.value.trim() || "atlas_app";
-    const sanitizedName = rawName.replace(/[^a-zA-Z0-9_\-]/g, "_");
+    const sanitizedName = rawName.replace(/\.iot$/i, "").replace(/[^a-zA-Z0-9_\-]/g, "_") || "atlas_app";
     const desc = document.getElementById("appInputDesc")?.value.trim() || "";
     const isLoop = document.getElementById("chkAppLoop")?.checked || false;
     const loopInterval = parseFloat(document.getElementById("numLoopInterval")?.value) || 3.0;
@@ -182,11 +395,19 @@ class IoTAppEditor {
   syncToJson() {
     const textarea = document.getElementById("appJsonEditor");
     if (textarea) {
-      textarea.value = JSON.stringify(this.getAppDefinition(), null, 2);
+      const rawName = document.getElementById("appInputName")?.value.trim() || "atlas_app";
+      const sanitizedName = rawName.replace(/\.iot$/i, "").replace(/[^a-zA-Z0-9_\-]/g, "_") || "atlas_app";
+      textarea.value = JSON.stringify({
+        name: sanitizedName,
+        description: document.getElementById("appInputDesc")?.value.trim() || "",
+        loop: document.getElementById("chkAppLoop")?.checked || false,
+        loop_interval_sec: parseFloat(document.getElementById("numLoopInterval")?.value) || 3.0,
+        steps: this.steps
+      }, null, 2);
     }
   }
 
-  syncFromJson() {
+  syncFromJson(throwOnError = false) {
     const textarea = document.getElementById("appJsonEditor");
     if (!textarea) return;
     try {
@@ -196,9 +417,16 @@ class IoTAppEditor {
         document.getElementById("appInputName").value = parsed.name || "LoadedApp";
         document.getElementById("appInputDesc").value = parsed.description || "";
         document.getElementById("chkAppLoop").checked = !!parsed.loop;
+        if (parsed.loop_interval_sec !== undefined) {
+          document.getElementById("numLoopInterval").value = parsed.loop_interval_sec;
+        }
         this.notifyChange();
+      } else if (throwOnError) {
+        throw new Error("JSON must contain a 'steps' array.");
       }
-    } catch (e) {}
+    } catch (e) {
+      if (throwOnError) throw e;
+    }
   }
 
   _escAttr(val) {
@@ -213,8 +441,8 @@ class IoTAppEditor {
     if (this.steps.length === 0) {
       container.innerHTML = `
         <div class="canvas-empty-prompt">
-          <p class="empty-title">Workspace Ready — Upload or Create New App</p>
-          <p class="empty-sub">Double-click a saved <code>.iot</code> app on the left, click <strong>Upload .iot</strong>, or choose a construct (Type 1–5) from the Palette.</p>
+          <p class="empty-title">New App Canvas Ready</p>
+          <p class="empty-sub">Click or drag constructs (Type 1–5), Services, or Relationships from the left Palette into this canvas.</p>
         </div>
       `;
       return;
@@ -222,16 +450,29 @@ class IoTAppEditor {
 
     const groupSummary = document.createElement("div");
     groupSummary.className = "step-group-delimiter";
-    const stepLabels = this.steps.map(s => `${s.type}#${s.step_index}`).join(" ; ");
+    const stepLabels = this.steps.map((s, idx) => `${s.type || "Type1"}#${s.step_index ?? (idx + 1)}`).join(" ; ");
     groupSummary.innerHTML = `<span class="delim-brace">{</span> <span class="mono">${this._escAttr(stepLabels)}</span> <span class="delim-brace">}</span>`;
     container.appendChild(groupSummary);
 
-    const options = this.availableServices.map(s => `<option value="${s.name}">${s.name}</option>`).join("");
+    // Ensure options include any service referenced in loaded steps even if offline
+    const knownNames = new Set(this.availableServices.map(s => s.name));
+    const allNames = [...this.availableServices.map(s => s.name)];
+    this.steps.forEach(st => {
+      [st.service, st.service_a, st.service_b, st.else_service].forEach(n => {
+        if (n && !knownNames.has(n)) {
+          knownNames.add(n);
+          allNames.push(n);
+        }
+      });
+    });
+
+    const options = allNames.map(n => `<option value="${this._escAttr(n)}">${this._escAttr(n)}</option>`).join("");
     const optionalOptions = `<option value="">(None)</option>` + options;
 
     this.steps.forEach((step, idx) => {
       const card = document.createElement("div");
       card.className = `step-card step-${String(step.type || "Type1").toLowerCase()}`;
+      card.draggable = true;
 
       let inner = "";
       if (step.type === "Type1") {
@@ -245,6 +486,7 @@ class IoTAppEditor {
         inner = `
           <span>If</span>
           <select data-key="service_a">${options}</select>
+          <input type="text" data-key="inputs_a" value="${this._escAttr(step.inputs_a || '()')}" style="width:46px;" title="Args for Service A">
           <span>succeeds &rarr; Run:</span>
           <select data-key="service_b">${options}</select>
           <span>args:</span>
@@ -254,6 +496,7 @@ class IoTAppEditor {
         inner = `
           <span>If</span>
           <select data-key="service_a">${options}</select>
+          <input type="text" data-key="inputs_a" value="${this._escAttr(step.inputs_a || '()')}" style="width:46px;" title="Args for Service A">
           <span>returns</span>
           <select data-key="operator">
             <option value=">">&gt;</option>
@@ -263,10 +506,13 @@ class IoTAppEditor {
             <option value="==">==</option>
             <option value="!=">!=</option>
           </select>
-          <input type="text" data-key="threshold" value="${this._escAttr(step.threshold ?? 28)}" style="width:66px;" title="Number or {var_name}">
+          <input type="text" data-key="threshold" value="${this._escAttr(step.threshold ?? 28)}" style="width:60px;" title="Number or {var_name}">
           <span>&rarr; Run:</span>
           <select data-key="service_b">${options}</select>
-          <input type="text" data-key="inputs_b" value="${this._escAttr(step.inputs_b || '(1)')}" style="width:48px;">
+          <input type="text" data-key="inputs_b" value="${this._escAttr(step.inputs_b || '(1)')}" style="width:46px;">
+          <span style="margin-left:4px;">ELSE:</span>
+          <select data-key="else_service">${optionalOptions}</select>
+          <input type="text" data-key="else_inputs" value="${this._escAttr(step.else_inputs || '(0)')}" style="width:46px;">
         `;
       } else if (step.type === "Type4") {
         const mode = (step.interaction_mode || "input").toLowerCase();
@@ -294,8 +540,8 @@ class IoTAppEditor {
           `;
         }
       } else if (step.type === "Type5") {
-        const chipTokens = ["(", ")", "AND", "OR", ">", "<", ...this.availableServices.map(s => s.name)];
-        const chipsHtml = chipTokens.map(tok => `<button type="button" class="logic-chip mono" data-insert="${this._escAttr(tok)}">${tok}</button>`).join("");
+        const chipTokens = ["(", ")", "AND", "OR", ">", "<", ...allNames];
+        const chipsHtml = chipTokens.map(tok => `<button type="button" class="logic-chip mono" data-insert="${this._escAttr(tok)}">${this._escAttr(tok)}</button>`).join("");
         inner = `
           <div class="type5-grid">
             <div class="type5-expr-row">
@@ -315,20 +561,63 @@ class IoTAppEditor {
             </div>
           </div>
         `;
+      } else if (step.type === "Group" || step.type === "block") {
+        const nestedCount = Array.isArray(step.steps) ? step.steps.length : 0;
+        inner = `
+          <span>Group Block:</span>
+          <input type="text" data-key="description" value="${this._escAttr(step.description || 'Grouped Block')}" style="flex:1; min-width:160px;">
+          <span class="tone-muted">(${nestedCount} nested steps &mdash; editable in JSON view)</span>
+        `;
       }
 
+      const displayStepNum = step.step_index ?? (idx + 1);
       card.innerHTML = `
         <div class="step-top">
           <div>
             <span class="step-tag tag-${String(step.type || 'Type1').toLowerCase()}">${step.type}</span>
-            <strong style="font-size:0.85rem; margin-left:6px;">Step #${step.step_index}</strong>
+            <strong style="font-size:0.85rem; margin-left:6px;">Step #${displayStepNum}</strong>
           </div>
-          <button class="btn-del-step" title="Remove Step">&times;</button>
+          <div class="step-move-btns">
+            <button type="button" class="btn-move-step btn-up" title="Move Up" ${idx === 0 ? "disabled" : ""}>&uarr;</button>
+            <button type="button" class="btn-move-step btn-down" title="Move Down" ${idx === this.steps.length - 1 ? "disabled" : ""}>&darr;</button>
+            <button type="button" class="btn-del-step" title="Remove Step">&times;</button>
+          </div>
         </div>
         <div class="step-controls">
           ${inner}
         </div>
       `;
+
+      // Drag-to-reorder step cards
+      card.addEventListener("dragstart", (e) => {
+        if (e.target.closest("input, select, textarea, button")) {
+          e.preventDefault();
+          return;
+        }
+        this._dragStepIdx = idx;
+        card.classList.add("dragging");
+        e.dataTransfer.effectAllowed = "move";
+        e.dataTransfer.setData("application/json", JSON.stringify({ kind: "reorder", from: idx }));
+      });
+      card.addEventListener("dragend", () => {
+        card.classList.remove("dragging");
+        this._dragStepIdx = null;
+      });
+      card.addEventListener("dragover", (e) => {
+        if (this._dragStepIdx !== null && this._dragStepIdx !== idx) {
+          e.preventDefault();
+          e.dataTransfer.dropEffect = "move";
+        }
+      });
+      card.addEventListener("drop", (e) => {
+        if (this._dragStepIdx !== null && this._dragStepIdx !== idx) {
+          e.preventDefault();
+          e.stopPropagation();
+          const from = this._dragStepIdx;
+          this._dragStepIdx = null;
+          this.moveStep(from, idx - from);
+        }
+      });
 
       // Set input bindings
       card.querySelectorAll("select, input").forEach(el => {
@@ -362,9 +651,9 @@ class IoTAppEditor {
         });
       });
 
-      card.querySelector(".btn-del-step")?.addEventListener("click", () => {
-        this.removeStep(idx);
-      });
+      card.querySelector(".btn-up")?.addEventListener("click", () => this.moveStep(idx, -1));
+      card.querySelector(".btn-down")?.addEventListener("click", () => this.moveStep(idx, 1));
+      card.querySelector(".btn-del-step")?.addEventListener("click", () => this.removeStep(idx));
 
       container.appendChild(card);
     });

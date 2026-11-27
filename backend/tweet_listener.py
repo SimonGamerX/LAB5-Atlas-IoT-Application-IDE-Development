@@ -34,6 +34,8 @@ class TweetListener:
         self.mqtt_thread: Optional[threading.Thread] = None
         self.mqtt_client = None
         self.last_tweet_time = 0.0
+        self.multicast_active = False
+        self.mqtt_connected = False
 
     def start(self):
         """Starts background listening threads."""
@@ -55,6 +57,8 @@ class TweetListener:
     def stop(self):
         """Stops background listening threads."""
         self.running = False
+        self.multicast_active = False
+        self.mqtt_connected = False
         if self.mqtt_client:
             try:
                 self.mqtt_client.disconnect()
@@ -84,6 +88,11 @@ class TweetListener:
         try:
             sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM, socket.IPPROTO_UDP)
             sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            if hasattr(socket, "SO_REUSEPORT"):
+                try:
+                    sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEPORT, 1)
+                except OSError:
+                    pass
 
             # Bind to multicast port
             try:
@@ -96,6 +105,7 @@ class TweetListener:
             mreq = struct.pack("=4sl", socket.inet_aton(MULTICAST_GROUP), socket.INADDR_ANY)
             sock.setsockopt(socket.IPPROTO_IP, socket.IP_ADD_MEMBERSHIP, mreq)
             sock.settimeout(2.0)
+            self.multicast_active = True
             logger.info(f"Joined Multicast Group {MULTICAST_GROUP}:{MULTICAST_PORT}")
 
             while self.running:
@@ -113,6 +123,7 @@ class TweetListener:
         except Exception as e:
             logger.warning(f"Could not bind Multicast socket on {MULTICAST_GROUP}:{MULTICAST_PORT}: {e}")
         finally:
+            self.multicast_active = False
             if sock:
                 try:
                     sock.close()
@@ -125,20 +136,31 @@ class TweetListener:
 
             def on_connect(client, userdata, flags, rc):
                 if rc == 0:
+                    self.mqtt_connected = True
                     logger.info(f"Connected to HiveMQ Broker ({MQTT_BROKER}:{MQTT_PORT}), subscribing to {MQTT_TOPIC}")
                     client.subscribe(MQTT_TOPIC)
                 else:
+                    self.mqtt_connected = False
                     logger.warning(f"MQTT connect returned code {rc}")
+
+            def on_disconnect(client, userdata, rc):
+                self.mqtt_connected = False
+                if self.running and rc != 0:
+                    logger.warning(f"MQTT disconnected unexpectedly (rc={rc})")
 
             def on_message(client, userdata, msg):
                 try:
                     payload = msg.payload.decode("utf-8", errors="ignore")
                     self._handle_raw_message(payload, source=f"MQTT-{msg.topic}")
                 except Exception as e:
-                    logger.debug(f"MQTT parse error: {e}")
+                    logger.warning(f"MQTT parse error: {e}")
 
-            client = mqtt.Client()
+            if hasattr(mqtt, "CallbackAPIVersion"):
+                client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION1)
+            else:
+                client = mqtt.Client()
             client.on_connect = on_connect
+            client.on_disconnect = on_disconnect
             client.on_message = on_message
             self.mqtt_client = client
 
@@ -149,9 +171,11 @@ class TweetListener:
                     time.sleep(1.0)
                 client.loop_stop()
             except Exception as e:
-                logger.info(f"MQTT broker connection unavailable ({e}). Continuing with Multicast.")
+                self.mqtt_connected = False
+                logger.warning(f"MQTT broker connection unavailable ({e}). Continuing with Multicast.")
         except ImportError:
-            logger.info("paho-mqtt not available; operating on UDP Multicast only.")
+            logger.warning("paho-mqtt not available; operating on UDP Multicast only.")
         except Exception as e:
-            logger.debug(f"MQTT thread exception: {e}")
+            self.mqtt_connected = False
+            logger.warning(f"MQTT thread exception: {e}")
 
