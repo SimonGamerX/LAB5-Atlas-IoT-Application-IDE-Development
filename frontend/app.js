@@ -697,7 +697,15 @@ document.addEventListener("DOMContentLoaded", () => {
   });
 
   function extractAppRelationships(appDef) {
-    const steps = (appDef && Array.isArray(appDef.steps)) ? appDef.steps : [];
+    const rawSteps = (appDef && Array.isArray(appDef.steps)) ? appDef.steps : [];
+    const steps = [];
+    rawSteps.forEach(s => {
+      if ((s.type === "Group" || s.type === "block") && Array.isArray(s.steps)) {
+        s.steps.forEach((sub, si) => steps.push({ ...sub, step_index: `${s.step_index || "G"}.${si + 1}` }));
+      } else {
+        steps.push(s);
+      }
+    });
     const edges = [];
     const used = new Set();
 
@@ -877,19 +885,23 @@ document.addEventListener("DOMContentLoaded", () => {
     let dynSensorIdx = 0;
     let dynActIdx = 0;
 
-    function addServiceNode(name, info = {}) {
+    let edgesToRender = [];
+    let usedServices = new Set();
+
+    function addServiceNode(name, info = {}, hasTopBanner = false) {
       if (!name || nodeCoords[name]) return;
-      const isSensor = info.is_sensor !== undefined ? !!info.is_sensor : name.startsWith("Read_");
-      const colX = isSensor ? 110 : 590;
+      const isSensor = info.is_sensor !== undefined ? !!info.is_sensor : (name.startsWith("Read_") || name.startsWith("Get_"));
+      const colX = isSensor ? 120 : 730;
       const rowIdx = isSensor ? dynSensorIdx++ : dynActIdx++;
-      const rowY = 58 + rowIdx * 105;
+      const topPad = hasTopBanner ? 132 : 52;
+      const rowY = topPad + rowIdx * 175;
       const isPeer = info.thing_id ? (thingNames.indexOf(info.thing_id) > 0) : false;
       const preset = knownMeta[name];
       nodeCoords[name] = {
         x: colX,
         y: rowY,
-        w: 256,
-        h: 74,
+        w: 278,
+        h: 78,
         icon: preset ? preset.icon : (isSensor ? "S" : "A"),
         title: name,
         sub: preset ? preset.sub : `${info.entity_id || 'Entity'} (${info.service_type || 'Service'})`,
@@ -898,30 +910,26 @@ document.addEventListener("DOMContentLoaded", () => {
       };
     }
 
-    (spaceData.services || []).forEach(s => addServiceNode(s.name, s));
-
-    let edgesToRender = [];
-    let usedServices = new Set();
-
     if (currentGraphSource === "app") {
       const extracted = extractAppRelationships(appDef);
       edgesToRender = extracted.edges;
       usedServices = extracted.usedServices;
       cachedAppEdges = edgesToRender;
+      const hasUserNode = usedServices.has("User_Interaction");
 
-      // Also include any service referenced in the open app even if Space discovery hasn't reported it yet
+      (spaceData.services || []).forEach(s => addServiceNode(s.name, s, hasUserNode));
       usedServices.forEach(sName => {
         if (sName !== "User_Interaction" && !nodeCoords[sName]) {
-          addServiceNode(sName, { is_sensor: sName.startsWith("Read_") || sName.startsWith("Get_") });
+          addServiceNode(sName, { is_sensor: sName.startsWith("Read_") || sName.startsWith("Get_") }, hasUserNode);
         }
       });
 
-      if (usedServices.has("User_Interaction")) {
+      if (hasUserNode) {
         nodeCoords["User_Interaction"] = {
-          x: 378,
-          y: 158,
-          w: 200,
-          h: 68,
+          x: 455,
+          y: 20,
+          w: 220,
+          h: 66,
           icon: "IO",
           title: "User_Interaction",
           sub: "Console Prompt / Alert",
@@ -937,6 +945,7 @@ document.addEventListener("DOMContentLoaded", () => {
         : `Open or create an app in Apps & Editor to visualize its workflow graph`;
       if (subHeaderTitle) subHeaderTitle.textContent = `Active Application Relationship Descriptors (${edgesToRender.length})`;
     } else {
+      (spaceData.services || []).forEach(s => addServiceNode(s.name, s, false));
       // Space mode: dynamically map spaceData.relationships discovered from Atlas tweets
       const spaceRels = spaceData.relationships || [];
       if (mainTitle) mainTitle.textContent = `Discovered Space Relationships & Dependency Graph`;
@@ -947,8 +956,8 @@ document.addEventListener("DOMContentLoaded", () => {
         const isOrder = (rel.relation_type || "").toLowerCase().includes("order");
         usedServices.add(rel.fs_name);
         usedServices.add(rel.ss_name);
-        addServiceNode(rel.fs_name, { thing_id: rel.thing_id, is_sensor: rel.fs_name?.startsWith("Read_") });
-        addServiceNode(rel.ss_name, { thing_id: rel.thing_id, is_sensor: rel.ss_name?.startsWith("Read_") });
+        addServiceNode(rel.fs_name, { thing_id: rel.thing_id, is_sensor: rel.fs_name?.startsWith("Read_") }, false);
+        addServiceNode(rel.ss_name, { thing_id: rel.thing_id, is_sensor: rel.ss_name?.startsWith("Read_") }, false);
         const condExpr = rel.condition_op
           ? `${rel.condition_op} ${rel.condition_val}`
           : "Condition-based";
@@ -965,8 +974,9 @@ document.addEventListener("DOMContentLoaded", () => {
     }
 
     const maxNodeBottom = Object.values(nodeCoords).reduce((mx, n) => Math.max(mx, n.y + n.h), 320);
-    const svgHeight = Math.max(440, maxNodeBottom + 95);
-    svg.setAttribute("viewBox", `0 0 920 ${svgHeight}`);
+    const hasLoopEdge = edgesToRender.some(e => e.type === "loop");
+    const svgHeight = Math.max(460, maxNodeBottom + (hasLoopEdge ? 115 : 70));
+    svg.setAttribute("viewBox", `0 0 1120 ${svgHeight}`);
 
     let svgContent = `
       <defs>
@@ -1015,13 +1025,17 @@ document.addEventListener("DOMContentLoaded", () => {
       return;
     }
 
-    // Group pair counts for dynamic curved offsets
+    // Group pair counts (both directed and undirected) for clean non-overlapping curve & label offsets
     const pairCounts = {};
+    const undirCounts = {};
     edgesToRender.forEach(e => {
       const k = `${e.from}__${e.to}`;
       pairCounts[k] = (pairCounts[k] || 0) + 1;
+      const uk = [e.from, e.to].sort().join("<>");
+      undirCounts[uk] = (undirCounts[uk] || 0) + 1;
     });
     const pairIndices = {};
+    const undirIndices = {};
 
     // 1. Draw Edges Layer
     svgContent += `<g id="graphEdgesLayer">`;
@@ -1035,7 +1049,21 @@ document.addEventListener("DOMContentLoaded", () => {
       const idxInPair = pairIndices[k] || 0;
       pairIndices[k] = idxInPair + 1;
       const totalInPair = pairCounts[k];
-      const offset = totalInPair > 1 ? (idxInPair - (totalInPair - 1) / 2) * 32 : 0;
+      const offset = totalInPair > 1 ? (idxInPair - (totalInPair - 1) / 2) * 52 : 0;
+
+      const uk = [e.from, e.to].sort().join("<>");
+      const uIdx = undirIndices[uk] || 0;
+      undirIndices[uk] = uIdx + 1;
+      const uTotal = undirCounts[uk];
+      const uOffset = uTotal > 1 ? (uIdx - (uTotal - 1) / 2) * 44 : 0;
+
+      const cubicPt = (x1, y1, cx1, cy1, cx2, cy2, x2, y2, t) => {
+        const u = 1 - t;
+        return {
+          x: u*u*u*x1 + 3*u*u*t*cx1 + 3*u*t*t*cx2 + t*t*t*x2,
+          y: u*u*u*y1 + 3*u*u*t*cy1 + 3*u*t*t*cy2 + t*t*t*y2
+        };
+      };
 
       let strokeColor = "var(--accent)";
       let markerId = "arrow-order";
@@ -1060,55 +1088,81 @@ document.addEventListener("DOMContentLoaded", () => {
       }
 
       let d = "";
-      let mx = 490, my = 200;
+      let mx = 560, my = 200;
 
       if (e.type === "loop") {
-        // Return curve underneath
+        // Dynamic return curve comfortably below all nodes
         const x1 = n1.x + n1.w / 2;
         const y1 = n1.y + n1.h;
         const x2 = n2.x;
         const y2 = n2.y + n2.h / 2;
-        d = `M ${x1} ${y1} C ${x1 - 40} 415, ${x2 - 50} 415, ${x2} ${y2}`;
-        mx = 450;
-        my = 405;
-      } else if (n1.x === n2.x) {
-        // Vertical connection along same column
-        if (n1.y < n2.y) {
-          const x1 = n1.x + 35;
-          const y1 = n1.y + n1.h;
-          const x2 = n2.x + 35;
-          const y2 = n2.y;
-          d = `M ${x1} ${y1} C ${n1.x - 30} ${y1 + 40}, ${n2.x - 30} ${y2 - 40}, ${x2} ${y2}`;
-          mx = n1.x - 25;
-          my = (y1 + y2) / 2;
-        } else {
-          const x1 = n1.x + 35;
-          const y1 = n1.y;
-          const x2 = n2.x + 35;
-          const y2 = n2.y + n2.h;
-          d = `M ${x1} ${y1} C ${n1.x - 30} ${y1 - 40}, ${n2.x - 30} ${y2 + 40}, ${x2} ${y2}`;
-          mx = n1.x - 25;
-          my = (y1 + y2) / 2;
-        }
+        const loopY = maxNodeBottom + 62;
+        const cx1 = x1 - 40, cy1 = loopY, cx2 = x2 - 95, cy2 = loopY;
+        d = `M ${x1} ${y1} C ${cx1} ${cy1}, ${cx2} ${cy2}, ${x2} ${y2}`;
+        const pt = cubicPt(x1, y1, cx1, cy1, cx2, cy2, x2, y2, 0.52);
+        mx = pt.x;
+        my = pt.y;
+      } else if (Math.abs(n1.x - n2.x) < 10) {
+        // Same column: route smoothly along the outer margin with distinct bend radii
+        const onRightCol = n1.x >= 600;
+        const sideSign = onRightCol ? 1 : -1;
+        const x1 = onRightCol ? n1.x + n1.w : n1.x;
+        const y1 = n1.y + n1.h / 2 + uOffset * 0.25;
+        const x2 = onRightCol ? n2.x + n2.w : n2.x;
+        const y2 = n2.y + n2.h / 2 + uOffset * 0.25;
+        const lane = 62 + uIdx * 48;
+        const bendX = Math.max(22, Math.min(1098, x1 + sideSign * lane));
+        d = `M ${x1} ${y1} C ${bendX} ${y1}, ${bendX} ${y2}, ${x2} ${y2}`;
+        const tPos = uTotal > 1 ? Math.min(0.72, Math.max(0.28, 0.34 + uIdx * 0.32)) : 0.5;
+        const pt = cubicPt(x1, y1, bendX, y1, bendX, y2, x2, y2, tPos);
+        mx = pt.x;
+        my = pt.y;
       } else if (n1.x < n2.x) {
-        // Left-to-Right connection
-        const x1 = n1.x + n1.w;
-        const y1 = n1.y + n1.h / 2 + offset * 0.45;
-        const x2 = n2.x;
-        const y2 = n2.y + n2.h / 2 + offset * 0.45;
-        const dx = Math.abs(x2 - x1) * 0.45;
-        d = `M ${x1} ${y1} C ${x1 + dx} ${y1 + offset}, ${x2 - dx} ${y2 + offset}, ${x2} ${y2}`;
-        mx = (x1 + x2) / 2;
-        my = (y1 + y2) / 2 + offset;
+        // Left-to-Right (includes Left Sensor -> User_Interaction top banner, and Sensor -> Actuator)
+        const rowDiff = n2.y - n1.y;
+        const isToTopBanner = n2.title === "User_Interaction";
+        const isLowerRowToTop = isToTopBanner && n1.y > 200;
+        const x1 = (isToTopBanner && !isLowerRowToTop) ? (n1.x + n1.w * 0.72) : (n1.x + n1.w);
+        const y1 = (isToTopBanner && !isLowerRowToTop) ? n1.y : (n1.y + n1.h / 2 + uOffset * 0.22);
+        const x2 = isLowerRowToTop ? (n2.x + n2.w * 0.25 + uIdx * 36) : n2.x;
+        const y2 = isLowerRowToTop ? (n2.y + n2.h) : (isToTopBanner ? (n2.y + n2.h * 0.7) : (n2.y + n2.h / 2 + uOffset * 0.22));
+        const dx = Math.abs(x2 - x1) * 0.42;
+        const archOffset = isLowerRowToTop ? (-14 - uIdx * 18) : (isToTopBanner ? (25 + uOffset) : (uOffset * 1.15 + (Math.abs(rowDiff) < 15 ? 0 : (rowDiff > 0 ? -18 : 18))));
+        const cx1 = isLowerRowToTop ? (x1 + 85 + uIdx * 35) : (isToTopBanner ? x1 : (x1 + dx));
+        const cy1 = y1 + archOffset;
+        const cx2 = isLowerRowToTop ? x2 : (x2 - dx);
+        const cy2 = isLowerRowToTop ? (y2 + 65 + uIdx * 24) : (y2 + archOffset);
+        d = `M ${x1} ${y1} C ${cx1} ${cy1}, ${cx2} ${cy2}, ${x2} ${y2}`;
+        let baseT = 0.5;
+        if (isLowerRowToTop) {
+          baseT = uTotal > 1 ? (0.24 + uIdx * 0.16) : 0.32;
+        } else if (isToTopBanner) {
+          baseT = 0.68;
+        } else if (Math.abs(rowDiff) >= 15) {
+          baseT = rowDiff > 0 ? 0.34 : 0.68;
+        }
+        if (uTotal > 1 && !isLowerRowToTop) {
+          baseT = Math.min(0.76, Math.max(0.24, baseT + (uIdx - (uTotal - 1) / 2) * 0.24));
+        }
+        const pt = cubicPt(x1, y1, cx1, cy1, cx2, cy2, x2, y2, baseT);
+        mx = pt.x;
+        my = pt.y;
       } else {
-        // Right-to-Left
+        // Right-to-Left (e.g. User_Interaction -> left node or Actuator -> left node)
+        const isFromTopBanner = n1.title === "User_Interaction";
         const x1 = n1.x;
-        const y1 = n1.y + n1.h / 2;
-        const x2 = n2.x + n2.w;
-        const y2 = n2.y + n2.h / 2;
-        d = `M ${x1} ${y1} C ${x1 - 60} ${y1 - 40}, ${x2 + 60} ${y2 - 40}, ${x2} ${y2}`;
-        mx = (x1 + x2) / 2;
-        my = (y1 + y2) / 2 - 40;
+        const y1 = n1.y + n1.h / 2 + uOffset * 0.28;
+        const x2 = isFromTopBanner ? (n2.x + n2.w * (0.35 + uIdx * 0.28)) : (n2.x + n2.w);
+        const y2 = isFromTopBanner ? n2.y : (n2.y + n2.h / 2 + uOffset * 0.28);
+        const cx1 = x1 - (isFromTopBanner ? (75 + uIdx * 40) : 70);
+        const cy1 = y1 + (isFromTopBanner ? (-10 + uOffset * 0.5) : (-36 - uOffset * 0.5));
+        const cx2 = isFromTopBanner ? x2 : (x2 + 70);
+        const cy2 = y2 - (isFromTopBanner ? (42 + uIdx * 18) : (36 + uOffset * 0.5));
+        d = `M ${x1} ${y1} C ${cx1} ${cy1}, ${cx2} ${cy2}, ${x2} ${y2}`;
+        const tPos = uTotal > 1 ? Math.min(0.74, Math.max(0.26, 0.28 + uIdx * 0.36)) : 0.48;
+        const pt = cubicPt(x1, y1, cx1, cy1, cx2, cy2, x2, y2, tPos);
+        mx = pt.x;
+        my = pt.y;
       }
 
       const labelW = Math.max(86, (e.expr || "").length * 7.5 + 16);

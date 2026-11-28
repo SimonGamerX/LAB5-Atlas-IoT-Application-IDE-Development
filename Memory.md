@@ -29,6 +29,7 @@
   - `circadian_guard.iot` (5-step loop: Type 1, Type 2 Order, Type 3 Conditions, Type 5 AND hazard)
   - `lab4_demo.iot` (Lab 4 Part II baseline, auto-completes to `Completed`)
   - `interactive_guardian.iot` (Module 13 Type 4 User Input/Output + Type 5 compound `AND/OR`)
+  - `smart_lab_showcase.iot` (`SmartLabShowcase`: all-in-one demo combining Type 4 dynamic thresholds `target_temp` & `min_light`, Type 2 Order, Type 3 Condition + ELSE, Type 5 compound `AND/OR`, nested `Group` block, Type 1, and Type 4 telemetry output summary)
 - **Deliverables**:
   - `Atlas_IoT_IDE_Report.pdf` (4-page report with live screenshots, dialogue boxes, and open-source justifications)
   - `Atlas_IoT_IDE_Presentation.pptx` (5-slide deck with Presenter View speaker notes)
