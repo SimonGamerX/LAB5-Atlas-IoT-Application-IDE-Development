@@ -433,6 +433,72 @@ class IoTAppEditor {
     return String(val ?? "").replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
   }
 
+  _isSensorService(serviceName) {
+    if (!serviceName) return false;
+    const found = this.availableServices.find(s => s.name === serviceName);
+    if (found && found.is_sensor !== undefined) return !!found.is_sensor;
+    return serviceName.startsWith("Read_") || serviceName.startsWith("Get_");
+  }
+
+  _getDeclaredVars() {
+    const vars = [];
+    this.steps.forEach(st => {
+      if (st.type === "Type4" && (st.interaction_mode || "input").toLowerCase() === "input") {
+        const vn = String(st.var_name || "").trim();
+        if (vn && !vars.includes(vn)) vars.push(vn);
+      }
+    });
+    return vars;
+  }
+
+  _normalizeParam(raw) {
+    const t = String(raw ?? "").trim();
+    if (!t || t === "()") return "()";
+    return t.startsWith("(") && t.endsWith(")") ? t : `(${t})`;
+  }
+
+  _buildParamSelect(serviceName, dataKey, currentVal) {
+    const val = this._normalizeParam(currentVal);
+    const isSensor = this._isSensorService(serviceName);
+    const opts = [];
+    const seen = new Set();
+    const pushOpt = (v, label) => {
+      if (!seen.has(v)) {
+        seen.add(v);
+        opts.push({ v, label });
+      }
+    };
+
+    if (!serviceName) {
+      pushOpt("()", "No params");
+    } else if (isSensor) {
+      pushOpt("()", "No params");
+      pushOpt("(1)", "Param: 1");
+      pushOpt("(0)", "Param: 0");
+    } else {
+      pushOpt("(1)", "ON (1)");
+      pushOpt("(0)", "OFF (0)");
+      pushOpt("()", "No params");
+    }
+
+    this._getDeclaredVars().forEach(vn => {
+      pushOpt(`({${vn}})`, `{${vn}}`);
+    });
+
+    if (val && !seen.has(val)) {
+      const display = val.startsWith("(") && val.endsWith(")") ? val.slice(1, -1) : val;
+      pushOpt(val, `Custom: ${display}`);
+    }
+
+    pushOpt("__custom__", "Custom value...");
+
+    const htmlOpts = opts.map(o =>
+      `<option value="${this._escAttr(o.v)}"${o.v === val ? " selected" : ""}>${this._escAttr(o.label)}</option>`
+    ).join("");
+
+    return `<select data-key="${this._escAttr(dataKey)}" data-param-select="true" title="Select service parameter">${htmlOpts}</select>`;
+  }
+
   render() {
     const container = document.getElementById("canvasStepsList");
     if (!container) return;
@@ -476,27 +542,33 @@ class IoTAppEditor {
 
       let inner = "";
       if (step.type === "Type1") {
+        const pSel = this._buildParamSelect(step.service, "inputs", step.inputs || "()");
         inner = `
           <span>Run:</span>
           <select data-key="service">${options}</select>
-          <span>with args:</span>
-          <input type="text" data-key="inputs" value="${this._escAttr(step.inputs || '()')}" style="width:74px;">
+          <span>param:</span>
+          ${pSel}
         `;
       } else if (step.type === "Type2") {
+        const pSelA = this._buildParamSelect(step.service_a, "inputs_a", step.inputs_a || "()");
+        const pSelB = this._buildParamSelect(step.service_b, "inputs_b", step.inputs_b || (this._isSensorService(step.service_b) ? "()" : "(1)"));
         inner = `
           <span>If</span>
           <select data-key="service_a">${options}</select>
-          <input type="text" data-key="inputs_a" value="${this._escAttr(step.inputs_a || '()')}" style="width:46px;" title="Args for Service A">
+          ${pSelA}
           <span>succeeds &rarr; Run:</span>
           <select data-key="service_b">${options}</select>
-          <span>args:</span>
-          <input type="text" data-key="inputs_b" value="${this._escAttr(step.inputs_b || '(1)')}" style="width:54px;">
+          <span>param:</span>
+          ${pSelB}
         `;
       } else if (step.type === "Type3") {
+        const pSelA = this._buildParamSelect(step.service_a, "inputs_a", step.inputs_a || "()");
+        const pSelB = this._buildParamSelect(step.service_b, "inputs_b", step.inputs_b || "(1)");
+        const pSelE = this._buildParamSelect(step.else_service, "else_inputs", step.else_inputs || "(0)");
         inner = `
           <span>If</span>
           <select data-key="service_a">${options}</select>
-          <input type="text" data-key="inputs_a" value="${this._escAttr(step.inputs_a || '()')}" style="width:46px;" title="Args for Service A">
+          ${pSelA}
           <span>returns</span>
           <select data-key="operator">
             <option value=">">&gt;</option>
@@ -506,13 +578,13 @@ class IoTAppEditor {
             <option value="==">==</option>
             <option value="!=">!=</option>
           </select>
-          <input type="text" data-key="threshold" value="${this._escAttr(step.threshold ?? 28)}" style="width:60px;" title="Number or {var_name}">
+          <input type="text" data-key="threshold" value="${this._escAttr(step.threshold ?? 28)}" style="width:68px;" title="Number or {var_name}">
           <span>&rarr; Run:</span>
           <select data-key="service_b">${options}</select>
-          <input type="text" data-key="inputs_b" value="${this._escAttr(step.inputs_b || '(1)')}" style="width:46px;">
+          ${pSelB}
           <span style="margin-left:4px;">ELSE:</span>
           <select data-key="else_service">${optionalOptions}</select>
-          <input type="text" data-key="else_inputs" value="${this._escAttr(step.else_inputs || '(0)')}" style="width:46px;">
+          ${pSelE}
         `;
       } else if (step.type === "Type4") {
         const mode = (step.interaction_mode || "input").toLowerCase();
@@ -542,6 +614,8 @@ class IoTAppEditor {
       } else if (step.type === "Type5") {
         const chipTokens = ["(", ")", "AND", "OR", ">", "<", ...allNames];
         const chipsHtml = chipTokens.map(tok => `<button type="button" class="logic-chip mono" data-insert="${this._escAttr(tok)}">${this._escAttr(tok)}</button>`).join("");
+        const pSelB = this._buildParamSelect(step.service_b, "inputs_b", step.inputs_b || "(1)");
+        const pSelE = this._buildParamSelect(step.else_service, "else_inputs", step.else_inputs || "(0)");
         inner = `
           <div class="type5-grid">
             <div class="type5-expr-row">
@@ -554,10 +628,10 @@ class IoTAppEditor {
             <div class="type5-action-row">
               <span>THEN &rarr;</span>
               <select data-key="service_b">${options}</select>
-              <input type="text" data-key="inputs_b" value="${this._escAttr(step.inputs_b || '(1)')}" style="width:52px;">
+              ${pSelB}
               <span style="margin-left:6px;">ELSE &rarr;</span>
               <select data-key="else_service">${optionalOptions}</select>
-              <input type="text" data-key="else_inputs" value="${this._escAttr(step.else_inputs || '(0)')}" style="width:52px;">
+              ${pSelE}
             </div>
           </div>
         `;
@@ -620,19 +694,61 @@ class IoTAppEditor {
       });
 
       // Set input bindings
+      const serviceParamMap = {
+        service: "inputs",
+        service_a: "inputs_a",
+        service_b: "inputs_b",
+        else_service: "else_inputs"
+      };
       card.querySelectorAll("select, input").forEach(el => {
         const key = el.dataset.key;
-        if (key && step[key] !== undefined) el.value = step[key];
+        if (key && step[key] !== undefined && !el.dataset.paramSelect) {
+          el.value = step[key];
+        }
         const updateVal = (e) => {
-          step[key] = e.target.value;
-          if (key === "interaction_mode") {
+          const nextVal = e.target.value;
+          if (el.dataset.paramSelect) {
+            if (nextVal === "__custom__") {
+              const prev = this._normalizeParam(step[key] ?? "()");
+              const prevInner = prev.startsWith("(") && prev.endsWith(")") ? prev.slice(1, -1) : prev;
+              const entered = window.prompt("Enter custom parameter value (e.g. 1, 0, {var_name}, or empty for none):", prevInner);
+              if (entered === null) {
+                el.value = prev;
+                return;
+              }
+              step[key] = this._normalizeParam(entered);
+              this.render();
+              this.syncToJson();
+              this.notifyChange();
+              return;
+            }
+            step[key] = this._normalizeParam(nextVal);
+            this.syncToJson();
+            this.notifyChange();
+            return;
+          }
+
+          step[key] = nextVal;
+          if (key in serviceParamMap) {
+            const pKey = serviceParamMap[key];
+            const isSens = !nextVal || this._isSensorService(nextVal);
+            step[pKey] = isSens ? "()" : (key === "else_service" ? "(0)" : "(1)");
+            this.render();
+          } else if (key === "interaction_mode") {
             this.render();
           }
           this.syncToJson();
           this.notifyChange();
         };
-        el.addEventListener("change", updateVal);
-        el.addEventListener("input", updateVal);
+        el.addEventListener("change", (e) => {
+          updateVal(e);
+          if (key === "var_name") {
+            this.render();
+          }
+        });
+        if (el.tagName === "INPUT") {
+          el.addEventListener("input", updateVal);
+        }
       });
 
       // Logic expression quick-insert chips (Type 5)
