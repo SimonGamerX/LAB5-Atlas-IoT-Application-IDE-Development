@@ -5,11 +5,11 @@ Visual Integrated Development Environment for the Atlas 3.0 IoT Platform (B8019 
 ## Quick Start
 
 1. Start the IDE server:
-   - **Real Smart Space Discovery Mode** (listens on UDP Multicast `232.1.1.1:1235` and HiveMQ MQTT `/Atlas/#`):
+   - **Real Smart Space Discovery Mode** (listens on UDP Multicast `232.1.1.1:1235` and HiveMQ MQTT `/Atlas/#`, Space ID `iotpjSmartSpace`):
      ```bash
      python3 run_ide.py
      ```
-   - **Direct Physical Raspberry Pi Mode**:
+   - **Direct Physical Raspberry Pi Mode** (also supports `--space <SpaceID>` or `--all-spaces`):
      ```bash
      python3 run_ide.py <RPI_IP> 6668
      ```
@@ -17,6 +17,7 @@ Visual Integrated Development Environment for the Atlas 3.0 IoT Platform (B8019 
      ```bash
      python3 run_ide.py --sim
      ```
+   - **Raspberry Pi IoT-DDL**: Reference copy in [`Atlas_IoTDDL.xml`](Atlas_IoTDDL.xml) (`Thing_SSID = iotpjSmartSpace`, 4 `<Relationships>` across Light & Temperature entities).
 
 2. Open your browser at:
    ```

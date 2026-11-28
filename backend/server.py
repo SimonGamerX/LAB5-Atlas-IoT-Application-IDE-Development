@@ -257,10 +257,10 @@ class AtlasRequestHandler(SimpleHTTPRequestHandler):
                 test_service = thing_services[0].name
             else:
                 test_service = "Read_Light_Level" if thing_id == "MySmartThing01" else "Read_Temperature"
-            res = send_atlas_service_call(target_ip, target_port, thing_id, self.registry.space_id or "MySmartSpace", test_service, "()", timeout=3.0)
+            res = send_atlas_service_call(target_ip, target_port, thing_id, self.registry.space_id or "iotpjSmartSpace", test_service, "()", timeout=3.0)
             if not res.get("success") and target_port != 8080:
                 # Fallback check to port 8080 (Lab 4 Part One server)
-                res_8080 = send_atlas_service_call(target_ip, 8080, thing_id, self.registry.space_id or "MySmartSpace", test_service, "()", timeout=2.0)
+                res_8080 = send_atlas_service_call(target_ip, 8080, thing_id, self.registry.space_id or "iotpjSmartSpace", test_service, "()", timeout=2.0)
                 if res_8080.get("success"):
                     res = res_8080
                     res["suggested_port"] = 8080
@@ -275,7 +275,7 @@ class AtlasRequestHandler(SimpleHTTPRequestHandler):
             target_ip = data.get("ip", "127.0.0.1").strip()
             target_port = int(data.get("port", 6668))
             thing_id = "MySmartThing01"
-            space_id = "MySmartSpace"
+            space_id = self.registry.space_id or "iotpjSmartSpace"
 
             results = {}
             # 1. Red LED test
@@ -336,7 +336,7 @@ class AtlasRequestHandler(SimpleHTTPRequestHandler):
             req_thing_id = data.get("thing_id", "")
             inputs = data.get("inputs", "()")
             # Resolve target Thing (preferring explicit thing_id when provided)
-            host, port, tid, sid = getattr(self, "target_ip", "127.0.0.1"), getattr(self, "target_port", 6668), req_thing_id or "MySmartThing01", "MySmartSpace"
+            host, port, tid, sid = getattr(self, "target_ip", "127.0.0.1"), getattr(self, "target_port", 6668), req_thing_id or "MySmartThing01", self.registry.space_id or "iotpjSmartSpace"
             matched = None
             if req_thing_id:
                 for s in self.registry.services.values():

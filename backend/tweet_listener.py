@@ -65,13 +65,17 @@ class TweetListener:
             except Exception:
                 pass
 
-    def _handle_raw_message(self, raw_str: str, source: str = "Multicast"):
+    def _handle_raw_message(self, raw_str: str, source: str = "Multicast", sender_ip: str = ""):
         raw_str = raw_str.strip()
         if not raw_str:
             return
         try:
             data = json.loads(raw_str)
             if isinstance(data, dict) and "Tweet Type" in data:
+                if sender_ip and data.get("Tweet Type") == "Identity_Language":
+                    raw_ip = str(data.get("IP", "") or "").strip()
+                    if not raw_ip or raw_ip == "0.0.0.0":
+                        data["_sender_ip"] = sender_ip
                 self.last_tweet_time = time.time()
                 res = self.registry.process_tweet(data)
                 if res:
@@ -112,7 +116,7 @@ class TweetListener:
                 try:
                     data, addr = sock.recvfrom(8192)
                     decoded = data.decode("utf-8", errors="ignore")
-                    self._handle_raw_message(decoded, source=f"UDP-{addr[0]}")
+                    self._handle_raw_message(decoded, source=f"UDP-{addr[0]}", sender_ip=addr[0])
                 except socket.timeout:
                     continue
                 except Exception as e:

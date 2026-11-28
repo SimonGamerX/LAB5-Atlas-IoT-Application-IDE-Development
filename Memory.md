@@ -12,9 +12,11 @@
 ## 1. Architecture & Alignment Summary
 
 - **Entrypoint**: [`run_ide.py`](run_ide.py) (port `5050`).
-  - Default mode: **Real Discovery Mode** (UDP Multicast `232.1.1.1:1235` + HiveMQ MQTT `broker.hivemq.com:1883` `/Atlas/#`, filtered by `Space ID = "MySmartSpace"`).
+  - Default mode: **Real Discovery Mode** (UDP Multicast `232.1.1.1:1235` + HiveMQ MQTT `broker.hivemq.com:1883` `/Atlas/#`, filtered by `Space ID = "iotpjSmartSpace"`).
   - Offline demo mode: `python3 run_ide.py --sim` (starts `MockAtlasThingServer` on `127.0.0.1:6668` with explicit `"Simulated": True` responses and `SIMULATED` / `[SIM]` UI badges).
-  - Direct RPi target mode: `python3 run_ide.py <RPI_IP> 6668` (or `--all-spaces` to disable `Space ID` filtering).
+  - Direct RPi target mode: `python3 run_ide.py <RPI_IP> 6668` (or `--space <SpaceID>` / `--all-spaces` to override/disable `Space ID` filtering).
+- **IoT-DDL Reference (`Atlas_IoTDDL.xml`)**:
+  - Lab 5 single-RPi IoT-DDL synced with the Raspberry Pi (`AtlasThingMiddleware_RPI/ConfigurationFiles/Atlas_IoTDDL.xml`), defining `Thing_SSID = "iotpjSmartSpace"` and 4 real `<Relationships>` (`Rel_Darkness_Alert`, `Rel_Temp_Cooling_Order`, `Rel_Overheat_Cooling`, `Rel_Thermal_Hazard`).
 - **Backend (`backend/`)**:
   - `atlas_core.py`: Thread-safe `SmartSpaceRegistry` tracking `source` (`discovered` vs `simulated`), case-insensitive alphabetical service sorting, and multi-Pi IP preservation.
   - `tweet_listener.py`: UDP Multicast & `paho-mqtt` 2.x background listeners.

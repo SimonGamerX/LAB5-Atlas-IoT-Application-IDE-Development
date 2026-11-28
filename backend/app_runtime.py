@@ -81,7 +81,7 @@ def _send_tcp_6668(host: str, port: int, thing_id: str, space_id: str, service_n
     payload = {
         "Tweet Type": "Service call",
         "Thing ID": thing_id or "MySmartThing01",
-        "Space ID": space_id or "MySmartSpace",
+        "Space ID": space_id or "iotpjSmartSpace",
         "Service Name": service_name,
         "Service Inputs": clean_inputs
     }
@@ -389,12 +389,15 @@ class AppExecutionContext:
                     break
         if matched:
             tid = matched["thing_id"]
-            sid = matched.get("space_id", self.registry.space_id or "MySmartSpace")
+            sid = matched.get("space_id", self.registry.space_id or "iotpjSmartSpace")
             for t in snapshot["things"]:
                 if t["thing_id"] == tid:
-                    return t.get("ip", self.default_host), int(t.get("port", self.default_port)), tid, sid
+                    resolved_ip = str(t.get("ip") or "").strip()
+                    if not resolved_ip or resolved_ip == "0.0.0.0":
+                        resolved_ip = self.default_host
+                    return resolved_ip, int(t.get("port", self.default_port)), tid, sid
             return self.default_host, self.default_port, tid, sid
-        return self.default_host, self.default_port, thing_id or "MySmartThing01", self.registry.space_id or "MySmartSpace"
+        return self.default_host, self.default_port, thing_id or "MySmartThing01", self.registry.space_id or "iotpjSmartSpace"
 
     def _resolve_template(self, text: Any) -> str:
         """Substitutes {var_name} or {ServiceName} placeholders from variables/last_results."""

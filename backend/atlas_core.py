@@ -160,7 +160,7 @@ class AtlasRelationship:
 
 class SmartSpaceRegistry:
     """Thread-safe catalog of all discovered Atlas IoT things, services, and relationships."""
-    def __init__(self, space_id: str = "MySmartSpace", filter_space_id: bool = True):
+    def __init__(self, space_id: str = "iotpjSmartSpace", filter_space_id: bool = True):
         self.space_id = space_id
         self.filter_space_id = filter_space_id
         self.things: Dict[str, AtlasThing] = {}
@@ -233,7 +233,11 @@ class SmartSpaceRegistry:
                     if thing_id not in self.things:
                         self.things[thing_id] = AtlasThing(thing_id=thing_id, source=source)
                     t = self.things[thing_id]
-                    t.ip = tweet_data.get("IP", t.ip)
+                    raw_ip = str(tweet_data.get("IP", "") or "").strip()
+                    sender_ip = str(tweet_data.get("_sender_ip", "") or "").strip()
+                    resolved_ip = raw_ip if raw_ip and raw_ip != "0.0.0.0" else sender_ip
+                    if resolved_ip:
+                        t.ip = resolved_ip
                     try:
                         t.port = int(tweet_data.get("Port", t.port))
                     except (ValueError, TypeError):

@@ -505,7 +505,7 @@ document.addEventListener("DOMContentLoaded", () => {
           <div class="thing-title">
             <h3>${thing.name}</h3>
             <span class="thing-role-badge ${roleBadgeClass}">${roleTitle}</span>
-            <div class="thing-id-tag mono">ATID: ${thing.thing_id} &middot; Space: ${thing.space_id || 'MySmartSpace'}</div>
+            <div class="thing-id-tag mono">ATID: ${thing.thing_id} &middot; Space: ${thing.space_id || 'iotpjSmartSpace'}</div>
           </div>
           ${sourceBadge}
         </div>

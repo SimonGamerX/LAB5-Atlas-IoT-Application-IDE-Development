@@ -1,0 +1,380 @@
+<Atlas_IoTDDL>
+	<Atlas_Thing>
+		<Descriptive_Metadata>
+			<Thing_ATID>MySmartThing01</Thing_ATID>
+			<Thing_Name>SmartSpacePi</Thing_Name>
+			<Thing_Owner>iotpj</Thing_Owner>
+			<Thing_Vendor>RaspberryPiCo</Thing_Vendor>
+			<Thing_Model>4B</Thing_Model>
+			<Thing_ReleaseDate>8/2020</Thing_ReleaseDate>
+			<Thing_Type>Thing of Things</Thing_Type>
+			<Thing_OperatingSystem>Raspbian</Thing_OperatingSystem>
+			<Thing_ShortDescription>Raspberry Pi 4B Smart Environmental and Safety Space</Thing_ShortDescription>
+			<LongDescription>Virtual Smart Space Thing hosting ADS1115 ADC sensor, rotary encoder thermostat dial, and digital LED actuators via Atlas Middleware</LongDescription>
+			<Thing_SSID>iotpjSmartSpace</Thing_SSID>
+			<Space_Coordinates></Space_Coordinates>
+			<Space_Name>Lab Smart Space</Space_Name>
+			<Space_Description>Virtual Smart Space node</Space_Description>
+			<Space_Constraints>
+				<Temperature>
+					<Lower_Bound>0</Lower_Bound>
+					<Upper_Bound>50</Upper_Bound>
+				</Temperature>
+				<Humidity>
+					<Lower_Bound>10</Lower_Bound>
+					<Upper_Bound>90</Upper_Bound>
+				</Humidity>
+				<Voltage>
+					<Lower_Bound>3.0</Lower_Bound>
+					<Upper_Bound>3.6</Upper_Bound>
+				</Voltage>
+				<Radio_Interference_Radius></Radio_Interference_Radius>
+				<Safe_Temperature_Radius></Safe_Temperature_Radius>
+			</Space_Constraints>
+		</Descriptive_Metadata>
+		<Administrative_Metadata>
+			<Network_Manager>
+				<Module>WiFi</Module>
+				<Type>Built-In</Type>
+				<Network_Name>MySpaceNetwork</Network_Name>
+				<Network_Passcode>MySpaceNetwork</Network_Passcode>
+				<MulticastGroup>
+					<IP>232.1.1.1</IP>
+					<Port>1235</Port>
+				</MulticastGroup>
+				<Communication_Protocol></Communication_Protocol>
+				<InterOperableCommunication>
+					<Broker>
+						<Vendor>HiveMQ</Vendor>
+						<Dashboard>http://www.mqtt-dashboard.com/</Dashboard>
+						<IP>broker.hivemq.com</IP>
+						<Port>1883</Port>
+					</Broker>
+					<Topic>
+						<Root>/Atlas</Root>
+						<Network_MQTTClient>/Network/MQTT_Client</Network_MQTTClient>
+						<Network_PrivateBroker>/Network/Private_Broker</Network_PrivateBroker>
+						<Multicast_ThingIdentity>/Multicast/Tweet_ThingIdentity</Multicast_ThingIdentity>
+						<Multicast_EntityIdentity>/Multicast/Tweet_EntityIdentity</Multicast_EntityIdentity>
+						<Multicast_API>/Multicast/API</Multicast_API>
+						<Unicast>/Unicast/Interaction</Unicast>
+					</Topic>
+				</InterOperableCommunication>
+				<OMA_DM>
+					<AccessName>Eclipse Leshan</AccessName>
+					<IP>coap://leshan.eclipseprojects.io</IP>
+					<Port>5683</Port>
+				</OMA_DM>
+			</Network_Manager>
+			<Memory_Manager>
+				<Store_Format></Store_Format>
+				<MemoryUnit_Application></MemoryUnit_Application>
+				<MemoryUnit_Knowledge></MemoryUnit_Knowledge>
+			</Memory_Manager>
+		</Administrative_Metadata>
+		<Thing_Attachment>
+		</Thing_Attachment>
+		<Structural_Metadata>
+			<Number_Hardware>4</Number_Hardware>
+			<Number_Software>0</Number_Software>
+			<Number_Hybrid>0</Number_Hybrid>
+			<Number_Entities>4</Number_Entities>
+		</Structural_Metadata>
+	</Atlas_Thing>
+	<Atlas_Entities>
+		<!-- Entity 1: Ambient Light Sensor (ADS1115 ADC CH0) -->
+		<Entity_1>
+			<Descriptive_Metadata>
+				<ID>Entity_LightSensor</ID>
+				<Name>LightSensor</Name>
+				<Owner>iotpj</Owner>
+				<Vendor>LDR</Vendor>
+				<Category>Hardware</Category>
+				<Type>Sensor</Type>
+				<Description>Measures ambient light intensity via ADS1115 Channel 0</Description>
+			</Descriptive_Metadata>
+			<Services>
+				<Service_1>
+					<Name>Read_Light_Level</Name>
+					<AppCategory>Sensing</AppCategory>
+					<Type>Report</Type>
+					<Keywords>Light,Sensor,ADC,LDR</Keywords>
+					<Description>Reads ambient light level percentage from ADS1115 ADC Channel 0</Description>
+					<Contextual_Constraints>
+						<Time_Window>10seconds</Time_Window>
+						<Usage_Mode></Usage_Mode>
+						<Concurrent></Concurrent>
+					</Contextual_Constraints>
+					<Temporal_Constraints>
+						<Working>
+							<StartTime>00:00:00</StartTime>
+							<EndTime>23:59:59</EndTime>
+						</Working>
+						<Callable>
+							<StartTime>00:00:00</StartTime>
+							<EndTime>23:59:59</EndTime>
+						</Callable>
+					</Temporal_Constraints>
+					<OutputDescription>value</OutputDescription>
+					<OutputType>int</OutputType>
+					<Service_Formula><![CDATA[
+// ADS1115 at +-4.096V gain: 3.3V rail maxes out at ~26400 raw counts (not 65535).
+// Using 26400 as full-scale so 0% = darkness, 100% = full 3.3V bright light.
+int pct = (adsRead0 * 100) / 26400;
+value = (pct < 0) ? 0 : ((pct > 100) ? 100 : pct);
+]]></Service_Formula>
+					<Service_NumberInputs>0</Service_NumberInputs>
+					<Service_InputTypes></Service_InputTypes>
+					<Service_InputDescriptions></Service_InputDescriptions>
+					<Library_Number>1</Library_Number>
+					<Libraries>wiringPi.h</Libraries>
+					<ADC_Number>1</ADC_Number>
+					<ADC>
+						<ADC_1>
+							<Type>ADS1115</Type>
+							<Channel>0</Channel>
+							<ADC_Output>adsRead0</ADC_Output>
+						</ADC_1>
+					</ADC>
+				</Service_1>
+				<Number_Services>1</Number_Services>
+			</Services>
+			<UnboundedService>
+				<Number_UnboundedServices>0</Number_UnboundedServices>
+			</UnboundedService>
+			<Relationships>
+				<Relationship_1>
+					<Name>Rel_Darkness_Alert</Name>
+					<type>Condition-based</type>
+					<Establisher>iotpj</Establisher>
+					<Description>Service Set_Alarm_LED runs if Read_Light_Level &lt; 15%</Description>
+					<Input1>Read_Light_Level</Input1>
+					<Input2>Set_Alarm_LED</Input2>
+				</Relationship_1>
+				<Number_Relationships>1</Number_Relationships>
+			</Relationships>
+		</Entity_1>
+
+		<!-- Entity 2: Thermostat Dial (Rotary Encoder on GPIO 20 & 21) -->
+		<Entity_2>
+			<Descriptive_Metadata>
+				<ID>Entity_TempSensor</ID>
+				<Name>TempSensor</Name>
+				<Owner>iotpj</Owner>
+				<Vendor>RotaryEncoder</Vendor>
+				<Category>Hardware</Category>
+				<Type>Sensor</Type>
+				<Description>Reads simulated thermostat temperature dial via Rotary Encoder on GPIO 20 and 21</Description>
+			</Descriptive_Metadata>
+			<Services>
+				<Service_1>
+					<Name>Read_Temperature</Name>
+					<AppCategory>Sensing</AppCategory>
+					<Type>Report</Type>
+					<Keywords>Temperature,Sensor,Thermostat,RotaryEncoder,GPIO</Keywords>
+					<Description>Reads simulated thermostat dial temperature in Celsius from Rotary Encoder</Description>
+					<Contextual_Constraints>
+						<Time_Window>10seconds</Time_Window>
+						<Usage_Mode></Usage_Mode>
+						<Concurrent></Concurrent>
+					</Contextual_Constraints>
+					<Temporal_Constraints>
+						<Working>
+							<StartTime>00:00:00</StartTime>
+							<EndTime>23:59:59</EndTime>
+						</Working>
+						<Callable>
+							<StartTime>00:00:00</StartTime>
+							<EndTime>23:59:59</EndTime>
+						</Callable>
+					</Temporal_Constraints>
+					<OutputDescription>value</OutputDescription>
+					<OutputType>int</OutputType>
+					<Service_Formula><![CDATA[
+static int currentTemp = 24;
+static int threadStarted = 0;
+if (!threadStarted) {
+    wiringPiSetupGpio();
+    pinMode(20, INPUT);
+    pinMode(21, INPUT);
+    pullUpDnControl(20, PUD_UP);
+    pullUpDnControl(21, PUD_UP);
+    pthread_t th;
+    pthread_create(&th, NULL, +[](void*) -> void* {
+        int lastClk = digitalRead(20);
+        while (1) {
+            int clk = digitalRead(20);
+            if (clk != lastClk && clk == LOW) {
+                if (digitalRead(21) != clk) {
+                    if (currentTemp < 45) currentTemp++;
+                } else {
+                    if (currentTemp > 15) currentTemp--;
+                }
+            }
+            lastClk = clk;
+            usleep(2000);
+        }
+    }, NULL);
+    pthread_detach(th);
+    threadStarted = 1;
+}
+value = currentTemp;
+]]></Service_Formula>
+					<Service_NumberInputs>0</Service_NumberInputs>
+					<Service_InputTypes></Service_InputTypes>
+					<Service_InputDescriptions></Service_InputDescriptions>
+					<Library_Number>3</Library_Number>
+					<Libraries>wiringPi.h,pthread.h,unistd.h</Libraries>
+					<ADC_Number>0</ADC_Number>
+				</Service_1>
+				<Number_Services>1</Number_Services>
+			</Services>
+			<UnboundedService>
+				<Number_UnboundedServices>0</Number_UnboundedServices>
+			</UnboundedService>
+			<Relationships>
+				<Relationship_1>
+					<Name>Rel_Temp_Cooling_Order</Name>
+					<type>Order-based</type>
+					<Establisher>iotpj</Establisher>
+					<Description>Service Set_Cooling_Indicator may run only after Read_Temperature completes</Description>
+					<Input1>Read_Temperature</Input1>
+					<Input2>Set_Cooling_Indicator</Input2>
+				</Relationship_1>
+				<Relationship_2>
+					<Name>Rel_Overheat_Cooling</Name>
+					<type>Condition-based</type>
+					<Establisher>iotpj</Establisher>
+					<Description>Service Set_Cooling_Indicator runs if Read_Temperature &gt; 28 C</Description>
+					<Input1>Read_Temperature</Input1>
+					<Input2>Set_Cooling_Indicator</Input2>
+				</Relationship_2>
+				<Relationship_3>
+					<Name>Rel_Thermal_Hazard</Name>
+					<type>Condition-based</type>
+					<Establisher>iotpj</Establisher>
+					<Description>Thermal Hazard Alert: Service Set_Alarm_LED runs if Read_Temperature &gt; 35 C</Description>
+					<Input1>Read_Temperature</Input1>
+					<Input2>Set_Alarm_LED</Input2>
+				</Relationship_3>
+				<Number_Relationships>3</Number_Relationships>
+			</Relationships>
+		</Entity_2>
+
+		<!-- Entity 3: Alarm Actuator (Red LED on GPIO 16) -->
+		<Entity_3>
+			<Descriptive_Metadata>
+				<ID>Entity_AlarmLED</ID>
+				<Name>AlarmLED</Name>
+				<Owner>iotpj</Owner>
+				<Vendor>Generic</Vendor>
+				<Category>Hardware</Category>
+				<Type>Actuator</Type>
+				<Description>Red Alert indicator LED connected to GPIO 16</Description>
+			</Descriptive_Metadata>
+			<Services>
+				<Service_1>
+					<Name>Set_Alarm_LED</Name>
+					<AppCategory>Actuation</AppCategory>
+					<Type>Action</Type>
+					<Keywords>Alarm,LED,Actuator,GPIO</Keywords>
+					<Description>Switches Red Alarm LED ON (1) or OFF (0)</Description>
+					<Contextual_Constraints>
+						<Time_Window>10seconds</Time_Window>
+						<Usage_Mode></Usage_Mode>
+						<Concurrent></Concurrent>
+					</Contextual_Constraints>
+					<Temporal_Constraints>
+						<Working>
+							<StartTime>00:00:00</StartTime>
+							<EndTime>23:59:59</EndTime>
+						</Working>
+						<Callable>
+							<StartTime>00:00:00</StartTime>
+							<EndTime>23:59:59</EndTime>
+						</Callable>
+					</Temporal_Constraints>
+					<OutputDescription></OutputDescription>
+					<OutputType>void</OutputType>
+					<Service_Formula><![CDATA[
+int pin = 16;
+wiringPiSetupGpio();
+pinMode(pin, OUTPUT);
+digitalWrite(pin, (state != 0) ? HIGH : LOW);
+]]></Service_Formula>
+					<Service_NumberInputs>1</Service_NumberInputs>
+					<Service_InputTypes>int</Service_InputTypes>
+					<Service_InputDescriptions>state</Service_InputDescriptions>
+					<Library_Number>1</Library_Number>
+					<Libraries>wiringPi.h</Libraries>
+					<ADC_Number>0</ADC_Number>
+				</Service_1>
+				<Number_Services>1</Number_Services>
+			</Services>
+			<UnboundedService>
+				<Number_UnboundedServices>0</Number_UnboundedServices>
+			</UnboundedService>
+			<Relationships>
+				<Number_Relationships>0</Number_Relationships>
+			</Relationships>
+		</Entity_3>
+
+		<!-- Entity 4: Cooling / Fan Actuator (Green LED on GPIO 12) -->
+		<Entity_4>
+			<Descriptive_Metadata>
+				<ID>Entity_CoolingLED</ID>
+				<Name>CoolingLED</Name>
+				<Owner>iotpj</Owner>
+				<Vendor>Generic</Vendor>
+				<Category>Hardware</Category>
+				<Type>Actuator</Type>
+				<Description>Green Cooling/Fan status LED connected to GPIO 12</Description>
+			</Descriptive_Metadata>
+			<Services>
+				<Service_1>
+					<Name>Set_Cooling_Indicator</Name>
+					<AppCategory>Actuation</AppCategory>
+					<Type>Action</Type>
+					<Keywords>Cooling,Fan,LED,Actuator,GPIO</Keywords>
+					<Description>Switches Green Cooling LED ON (1) or OFF (0)</Description>
+					<Contextual_Constraints>
+						<Time_Window>10seconds</Time_Window>
+						<Usage_Mode></Usage_Mode>
+						<Concurrent></Concurrent>
+					</Contextual_Constraints>
+					<Temporal_Constraints>
+						<Working>
+							<StartTime>00:00:00</StartTime>
+							<EndTime>23:59:59</EndTime>
+						</Working>
+						<Callable>
+							<StartTime>00:00:00</StartTime>
+							<EndTime>23:59:59</EndTime>
+						</Callable>
+					</Temporal_Constraints>
+					<OutputDescription></OutputDescription>
+					<OutputType>void</OutputType>
+					<Service_Formula><![CDATA[
+int pin = 12;
+wiringPiSetupGpio();
+pinMode(pin, OUTPUT);
+digitalWrite(pin, (state != 0) ? HIGH : LOW);
+]]></Service_Formula>
+					<Service_NumberInputs>1</Service_NumberInputs>
+					<Service_InputTypes>int</Service_InputTypes>
+					<Service_InputDescriptions>state</Service_InputDescriptions>
+					<Library_Number>1</Library_Number>
+					<Libraries>wiringPi.h</Libraries>
+					<ADC_Number>0</ADC_Number>
+				</Service_1>
+				<Number_Services>1</Number_Services>
+			</Services>
+			<UnboundedService>
+				<Number_UnboundedServices>0</Number_UnboundedServices>
+			</UnboundedService>
+			<Relationships>
+				<Number_Relationships>0</Number_Relationships>
+			</Relationships>
+		</Entity_4>
+	</Atlas_Entities>
+</Atlas_IoTDDL>
