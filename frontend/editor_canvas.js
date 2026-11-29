@@ -12,6 +12,7 @@ class IoTAppEditor {
     this.availableRelationships = [];
     this.onChangeCallback = null;
     this._dragStepIdx = null;
+    this._isNotifying = false;
     this.initModeToggles();
     this.initMetaListeners();
     this.initDropZone();
@@ -19,10 +20,22 @@ class IoTAppEditor {
   }
 
   initMetaListeners() {
-    document.getElementById("appInputName")?.addEventListener("input", () => this.notifyChange());
-    document.getElementById("appInputDesc")?.addEventListener("input", () => this.notifyChange());
-    document.getElementById("chkAppLoop")?.addEventListener("change", () => this.notifyChange());
-    document.getElementById("numLoopInterval")?.addEventListener("input", () => this.notifyChange());
+    const onMetaChange = () => {
+      if (this.isJsonMode()) {
+        this._syncMetaToJson();
+      }
+      this.notifyChange();
+    };
+    document.getElementById("appInputName")?.addEventListener("input", onMetaChange);
+    document.getElementById("appInputDesc")?.addEventListener("input", onMetaChange);
+    document.getElementById("chkAppLoop")?.addEventListener("change", onMetaChange);
+    document.getElementById("numLoopInterval")?.addEventListener("input", onMetaChange);
+    document.getElementById("appJsonEditor")?.addEventListener("input", () => {
+      if (!this.isJsonMode()) return;
+      if (this.syncFromJson(false, { notify: false })) {
+        this.notifyChange();
+      }
+    });
   }
 
   setOnChange(callback) {
@@ -30,11 +43,15 @@ class IoTAppEditor {
   }
 
   notifyChange() {
+    if (this._isNotifying) return;
     if (typeof this.onChangeCallback === "function") {
+      this._isNotifying = true;
       try {
-        this.onChangeCallback(this.getAppDefinition());
+        this.onChangeCallback(this.getAppDefinition(false));
       } catch (err) {
         console.error("Error in appEditor onChangeCallback:", err);
+      } finally {
+        this._isNotifying = false;
       }
     }
   }
@@ -70,7 +87,7 @@ class IoTAppEditor {
 
     btnVisual?.addEventListener("click", () => {
       try {
-        this.syncFromJson(true);
+        this.syncFromJson(true, { notify: false });
       } catch (err) {
         alert(`Invalid JSON in editor:\n${err.message}`);
         return;
@@ -79,6 +96,7 @@ class IoTAppEditor {
       btnJson?.classList.remove("active");
       this._syncEditorVisibility();
       this.render();
+      this.notifyChange();
     });
 
     btnJson?.addEventListener("click", () => {
@@ -245,7 +263,7 @@ class IoTAppEditor {
 
   addRelationshipStep(rel) {
     if (!rel) return;
-    if (this.isJsonMode()) this.syncFromJson(false);
+    if (this.isJsonMode()) this.syncFromJson(false, { notify: false });
     const isOrder = (rel.relation_type || "").toLowerCase().includes("order");
     const newStep = {
       step_index: this.steps.length + 1,
@@ -272,7 +290,7 @@ class IoTAppEditor {
   }
 
   addStep(type, defaultService = "") {
-    if (this.isJsonMode()) this.syncFromJson(false);
+    if (this.isJsonMode()) this.syncFromJson(false, { notify: false });
     const s1 = defaultService || (this.availableServices[0] ? this.availableServices[0].name : "Read_Temperature");
     const actSrv = this.availableServices.find(s => s.is_actuator);
     const s2 = (actSrv ? actSrv.name : null) || (this.availableServices[1] ? this.availableServices[1].name : "Set_Cooling_Indicator");
@@ -373,60 +391,91 @@ class IoTAppEditor {
     this.notifyChange();
   }
 
-  getAppDefinition(strict = false) {
-    if (this.isJsonMode()) {
-      this.syncFromJson(strict);
-    }
+  _readMetaInputs() {
     const rawName = document.getElementById("appInputName")?.value.trim() || "atlas_app";
     const sanitizedName = rawName.replace(/\.iot$/i, "").replace(/[^a-zA-Z0-9_\-]/g, "_") || "atlas_app";
     const desc = document.getElementById("appInputDesc")?.value.trim() || "";
     const isLoop = document.getElementById("chkAppLoop")?.checked || false;
     const loopInterval = parseFloat(document.getElementById("numLoopInterval")?.value) || 3.0;
-
     return {
       name: sanitizedName,
       description: desc,
       loop: isLoop,
-      loop_interval_sec: loopInterval,
+      loop_interval_sec: loopInterval
+    };
+  }
+
+  getAppDefinition(strict = false) {
+    if (this.isJsonMode()) {
+      this.syncFromJson(strict, { notify: false });
+    }
+    return {
+      ...this._readMetaInputs(),
       steps: this.steps
     };
+  }
+
+  _syncMetaToJson() {
+    const textarea = document.getElementById("appJsonEditor");
+    if (!textarea) return;
+    const meta = this._readMetaInputs();
+
+    try {
+      const parsed = JSON.parse(textarea.value);
+      if (parsed && Array.isArray(parsed.steps)) {
+        this.steps = parsed.steps;
+        Object.assign(parsed, meta);
+        textarea.value = JSON.stringify(parsed, null, 2);
+      }
+    } catch (_) {
+      // Preserve in-progress JSON edits while invalid
+    }
   }
 
   syncToJson() {
     const textarea = document.getElementById("appJsonEditor");
     if (textarea) {
-      const rawName = document.getElementById("appInputName")?.value.trim() || "atlas_app";
-      const sanitizedName = rawName.replace(/\.iot$/i, "").replace(/[^a-zA-Z0-9_\-]/g, "_") || "atlas_app";
       textarea.value = JSON.stringify({
-        name: sanitizedName,
-        description: document.getElementById("appInputDesc")?.value.trim() || "",
-        loop: document.getElementById("chkAppLoop")?.checked || false,
-        loop_interval_sec: parseFloat(document.getElementById("numLoopInterval")?.value) || 3.0,
+        ...this._readMetaInputs(),
         steps: this.steps
       }, null, 2);
     }
   }
 
-  syncFromJson(throwOnError = false) {
+  syncFromJson(throwOnError = false, { notify = false } = {}) {
     const textarea = document.getElementById("appJsonEditor");
-    if (!textarea) return;
+    if (!textarea) return false;
     try {
       const parsed = JSON.parse(textarea.value);
       if (parsed && Array.isArray(parsed.steps)) {
         this.steps = parsed.steps;
-        document.getElementById("appInputName").value = parsed.name || "LoadedApp";
-        document.getElementById("appInputDesc").value = parsed.description || "";
-        document.getElementById("chkAppLoop").checked = !!parsed.loop;
-        if (parsed.loop_interval_sec !== undefined) {
-          document.getElementById("numLoopInterval").value = parsed.loop_interval_sec;
+        const nameEl = document.getElementById("appInputName");
+        const descEl = document.getElementById("appInputDesc");
+        const loopEl = document.getElementById("chkAppLoop");
+        const intEl = document.getElementById("numLoopInterval");
+        if (nameEl && document.activeElement !== nameEl) {
+          nameEl.value = parsed.name || "LoadedApp";
         }
-        this.notifyChange();
+        if (descEl && document.activeElement !== descEl) {
+          descEl.value = parsed.description || "";
+        }
+        if (loopEl) {
+          loopEl.checked = !!parsed.loop;
+        }
+        if (intEl && document.activeElement !== intEl && parsed.loop_interval_sec !== undefined) {
+          intEl.value = parsed.loop_interval_sec;
+        }
+        if (notify) {
+          this.notifyChange();
+        }
+        return true;
       } else if (throwOnError) {
         throw new Error("JSON must contain a 'steps' array.");
       }
     } catch (e) {
       if (throwOnError) throw e;
     }
+    return false;
   }
 
   _escAttr(val) {
